@@ -392,3 +392,32 @@ Trace ID: c62509573675fce94d8223d4f0903929
 ```
 
 All 4 strategies verified end-to-end on live Docker stack.
+
+---
+
+## 13. Memory Measurements (Linux container, /proc/self/status VmRSS)
+
+| Config | RSS |
+|---|---|
+| `RERANKER_ENABLED=false`, `PRELOAD_MODELS=false` | **30.95 MB** |
+| `RERANKER_ENABLED=false`, `PRELOAD_MODELS=true` | **398.65 MB** (embedding model loaded) |
+| `RERANKER_ENABLED=true`, `PRELOAD_MODELS=true` | **419.75 MB** (both models loaded) |
+
+Docker `stats` with both models loaded at idle: **590.9 MiB** WorkingSet (includes shared libs, kernel overhead).
+
+**512 MB RAM feasibility**: The only config that fits under 512 MB is `PRELOAD_MODELS=false` (lazy loading). With both models preloaded, the process alone uses ~420 MB RSS, leaving no headroom for asyncpg pool, FastAPI, request buffers, and OS overhead. Trade-off: lazy loading adds ~40 s cold-start latency on the first query.
+
+**Recommendation**: For 512 MB VMs (Render free tier, Fly.io micro), set `PRELOAD_MODELS=false` and `RERANKER_ENABLED=false`. For production with reranking, provision ≥1 GB RAM.
+
+---
+
+## 14. Bandit SAST — Security Scan Clean
+
+```
+$ bandit -r /app/app -ll
+[main]  INFO    Files (17):
+...
+Run completed. No issues identified.
+```
+
+Fix: replaced f-string SQL template in `_fts_search()` with two static `text()` SQL constants (one for operator queries, one for plain queries) in commit `193da20`. No SQL injection possible — only the tsquery function name changes, and both branches are static strings.
