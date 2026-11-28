@@ -10,16 +10,19 @@ export default function EvaluationDetailPage() {
   const params = useParams()
   const [run, setRun] = useState<EvalRunDetail | null>(null)
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     if (params.id) {
       api.getEvaluation(params.id as string)
         .then(setRun)
+        .catch(e => setError(e instanceof Error ? e.message : 'Failed to load evaluation.'))
         .finally(() => setLoading(false))
     }
   }, [params.id])
 
   if (loading) return <div className="text-muted">Loading...</div>
+  if (error) return <div className="text-danger">{error}</div>
   if (!run) return <div className="text-danger">Evaluation not found</div>
 
   return (

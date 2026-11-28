@@ -8,16 +8,23 @@ export default function QueriesPage() {
   const [queries, setQueries] = useState<QueryLog[]>([])
   const [loading, setLoading] = useState(true)
   const [selected, setSelected] = useState<QueryLogDetail | null>(null)
+  const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     api.listQueries(100)
       .then(setQueries)
+      .catch(e => setError(e instanceof Error ? e.message : 'Failed to load query logs.'))
       .finally(() => setLoading(false))
   }, [])
 
   const handleSelect = async (id: string) => {
-    const detail = await api.getQuery(id)
-    setSelected(detail)
+    setError(null)
+    try {
+      const detail = await api.getQuery(id)
+      setSelected(detail)
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : 'Failed to load query detail.')
+    }
   }
 
   return (
@@ -25,6 +32,8 @@ export default function QueriesPage() {
       {/* Query List */}
       <div className="flex-1">
         <h1 className="text-xl font-semibold mb-6">Query Log</h1>
+
+        {error && <div role="alert" className="bg-danger/10 border border-danger/20 text-danger text-sm p-3 rounded mb-4">{error}</div>}
 
         {loading ? (
           <div className="text-muted text-sm">Loading...</div>

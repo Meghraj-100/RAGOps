@@ -4,6 +4,8 @@ import { useEffect, useState } from 'react'
 import { api, HealthStatus } from '@/lib/api'
 import { CheckCircle, XCircle } from 'lucide-react'
 
+const API_DOCS_BASE = (process.env.NEXT_PUBLIC_API_URL || '').replace(/\/+$/, '')
+
 export default function SettingsPage() {
   const [health, setHealth] = useState<HealthStatus | null>(null)
   const [loading, setLoading] = useState(true)
@@ -19,7 +21,6 @@ export default function SettingsPage() {
     <div className="max-w-2xl">
       <h1 className="text-xl font-semibold mb-6">Settings</h1>
 
-      {/* System Health */}
       <div className="bg-surface-2 border border-surface-4 rounded p-6 mb-6">
         <h2 className="text-sm font-medium mb-4 text-zinc-300">System Health</h2>
         {loading ? (
@@ -36,29 +37,38 @@ export default function SettingsPage() {
         )}
       </div>
 
-      {/* Model Configuration */}
       <div className="bg-surface-2 border border-surface-4 rounded p-6 mb-6">
-        <h2 className="text-sm font-medium mb-4 text-zinc-300">Fixed Model Configuration</h2>
+        <h2 className="text-sm font-medium mb-4 text-zinc-300">Configured Models</h2>
         <p className="text-xs text-muted mb-4">
-          Models are configured via environment variables. No runtime selection.
+          Active models reported dynamically by backend configuration.
         </p>
-        <div className="space-y-3 text-xs">
-          <ConfigRow label="LLM" value="llama-3.3-70b-versatile (Groq)" />
-          <ConfigRow label="Embedding" value="all-MiniLM-L6-v2 (local)" />
-          <ConfigRow label="Reranker" value="cross-encoder/ms-marco-MiniLM-L-6-v2 (local)" />
-        </div>
+        {health ? (
+          <div className="space-y-3 text-xs">
+            <ConfigRow label="LLM" value={health.llm_model} />
+            <ConfigRow label="Embedding" value={`${health.embedding_model} (local)`} />
+            <ConfigRow
+              label="Reranker"
+              value={`${health.reranker_model} (${health.reranker_enabled ? 'enabled' : 'disabled'})`}
+            />
+          </div>
+        ) : (
+          <p className="text-xs text-muted">Unavailable while backend is offline.</p>
+        )}
       </div>
 
-      {/* API Endpoints */}
       <div className="bg-surface-2 border border-surface-4 rounded p-6">
         <h2 className="text-sm font-medium mb-4 text-zinc-300">API Endpoints</h2>
         <div className="space-y-2 text-xs font-mono">
           {[
+            'GET  /health',
+            'GET  /ready',
             'GET  /api/v1/health',
             'GET  /api/v1/dashboard',
             'GET  /api/v1/documents',
             'POST /api/v1/documents/ingest',
+            'POST /api/v1/retrieve',
             'POST /api/v1/query',
+            'POST /api/v1/query/stream',
             'GET  /api/v1/queries',
             'GET  /api/v1/evaluations',
             'POST /api/v1/evaluations/run',
@@ -67,14 +77,16 @@ export default function SettingsPage() {
             <p key={ep} className="text-zinc-400">{ep}</p>
           ))}
         </div>
-        <a
-          href="http://localhost:8000/docs"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-block mt-4 text-accent text-xs hover:underline"
-        >
-          Open FastAPI Docs →
-        </a>
+        {API_DOCS_BASE && (
+          <a
+            href={`${API_DOCS_BASE}/docs`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-block mt-4 text-accent text-xs hover:underline"
+          >
+            Open FastAPI Docs -&gt;
+          </a>
+        )}
       </div>
     </div>
   )

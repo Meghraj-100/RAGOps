@@ -29,6 +29,7 @@ Thumbs.db
 # Next.js
 frontend/.next/
 frontend/out/
+*.tsbuildinfo
 
 # Python
 *.pyo
@@ -37,6 +38,10 @@ frontend/out/
 .venv/
 backend/.venv/
 AUDIT.md
+VERIFY.md
+CHANGELOG-FOR-RESUME.md
+INTERVIEW_PREP.md
+data/corpus/rfc9110_http_semantics.txt
 
 # Uploads
 backend/uploads/*

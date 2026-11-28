@@ -1,31 +1,91 @@
 /**
- * API client for the RAG platform backend.
+ * API client for the RAGOps backend.
+ * Browser requests go through Next.js server-side /api/v1 proxy routes so BACKEND_API_KEY stays server-only.
  */
 
-// Use NEXT_PUBLIC_API_URL in production (Vercel/client), with fallback for local Docker
-const isServer = typeof window === 'undefined'
-const API_BASE = (isServer && process.env.API_URL_SERVER)
-  ? process.env.API_URL_SERVER
-  : process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'
+function getApiBase(): string {
+  if (typeof window !== 'undefined') {
+    return ''
+  }
+  const base = process.env.API_URL_SERVER || process.env.NEXT_PUBLIC_API_URL || ''
+  return base.replace(/\/+$/, '')
+}
 
-const API_KEY = process.env.NEXT_PUBLIC_API_KEY || ''
+function getServerHeaders(): Record<string, string> {
+  if (typeof window !== 'undefined') return {}
+  const key = process.env.BACKEND_API_KEY || ''
+  return key ? { 'X-API-Key': key } : {}
+}
 
-async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
+export class ApiClientError extends Error {
+  status: number
+  code?: string
+  requestId?: string
+  traceId?: string
+
+  constructor(message: string, status: number, code?: string, requestId?: string, traceId?: string) {
+    super(message)
+    this.name = 'ApiClientError'
+    this.status = status
+    this.code = code
+    this.requestId = requestId
+    this.traceId = traceId
+  }
+}
+
+async function parseErrorResponse(res: Response): Promise<ApiClientError> {
+  const fallback = `Request failed with status ${res.status}`
+  try {
+    const text = await res.text()
+    const parsed = JSON.parse(text)
+    if (parsed?.error?.message) {
+      return new ApiClientError(
+        parsed.error.message,
+        res.status,
+        parsed.error.code,
+        parsed.error.request_id,
+        parsed.error.trace_id,
+      )
+    }
+    if (parsed?.detail) {
+      return new ApiClientError(String(parsed.detail), res.status)
+    }
+    return new ApiClientError(text || fallback, res.status)
+  } catch {
+    return new ApiClientError(fallback, res.status)
+  }
+}
+
+async function apiFetch<T>(path: string, options?: RequestInit & { timeoutMs?: number }): Promise<T> {
+  const timeoutMs = options?.timeoutMs ?? 45000
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    ...(API_KEY ? { 'X-API-Key': API_KEY } : {}),
+    ...getServerHeaders(),
     ...(options?.headers as Record<string, string> | undefined),
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    headers,
-  })
-  if (!res.ok) {
-    const errorBody = await res.text()
-    throw new Error(`API Error ${res.status}: ${errorBody}`)
+  try {
+    const res = await fetch(`${getApiBase()}${path}`, {
+      ...options,
+      headers,
+      signal: controller.signal,
+    })
+    if (!res.ok) {
+      throw await parseErrorResponse(res)
+    }
+    return res.json()
+  } catch (err: unknown) {
+    if (err instanceof ApiClientError) throw err
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new ApiClientError('Request timed out. Please try again.', 504, 'client_timeout')
+    }
+    throw new ApiClientError('Unable to connect to the API server.', 503, 'network_error')
+  } finally {
+    clearTimeout(timer)
   }
-  return res.json()
 }
 
 // ── Types ────────────────────────────────────────────────────────
@@ -94,6 +154,8 @@ export interface QueryResponse {
   embedding_latency_ms: number
   retrieval_latency_ms: number
   generation_latency_ms: number
+  ttft_ms?: number | null
+  cache_hit?: boolean
   trace_id: string | null
 }
 
@@ -143,7 +205,34 @@ export interface HealthStatus {
   status: string
   database: string
   llm: string
+  llm_model: string
   embedding_model: string
+  reranker_model: string
+  reranker_enabled: boolean
+}
+
+export interface StreamCallbacks {
+  onMetadata?: (meta: {
+    query_log_id: string
+    strategy: string
+    num_chunks_retrieved: number
+    sources: Source[]
+    embedding_latency_ms: number
+    retrieval_latency_ms: number
+    trace_id: string | null
+  }) => void
+  onToken?: (text: string) => void
+  onDone?: (summary: {
+    query_log_id: string
+    strategy: string
+    num_chunks_retrieved: number
+    latency_ms: number
+    embedding_latency_ms: number
+    retrieval_latency_ms: number
+    generation_latency_ms: number
+    ttft_ms: number | null
+    trace_id: string | null
+  }) => void
 }
 
 // ── API Methods ──────────────────────────────────────────────────
@@ -160,27 +249,21 @@ export const api = {
   uploadDocument: async (file: File): Promise<Document> => {
     const formData = new FormData()
     formData.append('file', file)
-    const headers: Record<string, string> = {
-      ...(API_KEY ? { 'X-API-Key': API_KEY } : {}),
-    }
-    const res = await fetch(`${API_BASE}/api/v1/documents/ingest`, {
+    const res = await fetch(`${getApiBase()}/api/v1/documents/ingest`, {
       method: 'POST',
       body: formData,
-      headers,
+      headers: getServerHeaders(),
     })
-    if (!res.ok) throw new Error(`Upload failed: ${await res.text()}`)
+    if (!res.ok) throw await parseErrorResponse(res)
     return res.json()
   },
 
   deleteDocument: async (id: string): Promise<void> => {
-    const headers: Record<string, string> = {
-      ...(API_KEY ? { 'X-API-Key': API_KEY } : {}),
-    }
-    const res = await fetch(`${API_BASE}/api/v1/documents/${id}`, {
+    const res = await fetch(`${getApiBase()}/api/v1/documents/${id}`, {
       method: 'DELETE',
-      headers,
+      headers: getServerHeaders(),
     })
-    if (!res.ok) throw new Error(`Delete failed: ${await res.text()}`)
+    if (!res.ok) throw await parseErrorResponse(res)
   },
 
   query: (question: string, strategy: string, topK: number) =>
@@ -188,6 +271,86 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ question, strategy, top_k: topK }),
     }),
+
+  queryStream: async (
+    question: string,
+    strategy: string,
+    topK: number,
+    callbacks: StreamCallbacks,
+  ): Promise<void> => {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 60000)
+
+    try {
+      const res = await fetch(`${getApiBase()}/api/v1/query/stream`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getServerHeaders(),
+        },
+        body: JSON.stringify({ question, strategy, top_k: topK }),
+        signal: controller.signal,
+      })
+
+      if (!res.ok) {
+        throw await parseErrorResponse(res)
+      }
+      if (!res.body) {
+        throw new ApiClientError('Streaming body unavailable.', 502)
+      }
+
+      const reader = res.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ''
+
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+
+        const frames = buffer.split('\n\n')
+        buffer = frames.pop() ?? ''
+
+        for (const frame of frames) {
+          if (!frame.trim()) continue
+          let eventType = 'message'
+          let dataLine = ''
+          for (const line of frame.split('\n')) {
+            if (line.startsWith('event:')) {
+              eventType = line.slice(6).trim()
+            } else if (line.startsWith('data:')) {
+              dataLine += line.slice(5).trim()
+            }
+          }
+          if (!dataLine) continue
+          const payload = JSON.parse(dataLine)
+          if (eventType === 'metadata') {
+            callbacks.onMetadata?.(payload)
+          } else if (eventType === 'token') {
+            callbacks.onToken?.(payload.text || '')
+          } else if (eventType === 'done') {
+            callbacks.onDone?.(payload)
+          } else if (eventType === 'error') {
+            throw new ApiClientError(
+              payload?.error?.message || 'Streaming query failed.',
+              payload?.error?.status_code || 500,
+              payload?.error?.code,
+              undefined,
+              payload?.error?.trace_id,
+            )
+          }
+        }
+      }
+    } catch (err: unknown) {
+      if (err instanceof ApiClientError) throw err
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw new ApiClientError('Streaming request timed out.', 504, 'client_timeout')
+      }
+      throw new ApiClientError('Unable to stream response from backend.', 503, 'network_error')
+    } finally {
+      clearTimeout(timer)
+    }
+  },
 
   listQueries: (limit = 50, offset = 0) =>
     apiFetch<QueryLog[]>(`/api/v1/queries?limit=${limit}&offset=${offset}`),

@@ -38,8 +38,13 @@ export default function DocumentsPage() {
 
   const handleDelete = async (id: string) => {
     if (!confirm('Delete this document?')) return
-    await api.deleteDocument(id)
-    loadDocs()
+    setError(null)
+    try {
+      await api.deleteDocument(id)
+      loadDocs()
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to delete document.')
+    }
   }
 
   return (
