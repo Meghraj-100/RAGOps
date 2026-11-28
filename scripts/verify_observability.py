@@ -163,7 +163,10 @@ def main() -> None:
                     failures.append(f"Grafana datasource '{req_uid}' not provisioned")
                     continue
                 rh = client.get(f"{args.grafana_url.rstrip('/')}/api/datasources/uid/{req_uid}/health", auth=auth)
-                if rh.status_code != 200 or rh.json().get("status") != "OK":
+                if rh.status_code == 404 and "not implemented" in rh.text.lower():
+                    # Core Tempo datasource in Grafana does not implement health check endpoint
+                    print(f"  Datasource {req_uid}: provisioned (health endpoint not implemented by plugin)")
+                elif rh.status_code != 200 or rh.json().get("status") != "OK":
                     failures.append(f"Grafana datasource '{req_uid}' unhealthy: {rh.status_code} {rh.text}")
                 else:
                     print(f"  Datasource {req_uid}: {rh.json().get('status')} - {rh.json().get('message')}")

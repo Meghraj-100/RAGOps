@@ -1,399 +1,374 @@
-# RAG Evaluation & Observability Platform
+# RAGOps — Production-Grade RAG Platform
 
-A general-purpose RAG platform that lets you upload documents, ask questions with grounded answers, run retrieval evaluations across strategies, explore query logs, and monitor everything through Grafana — all in one deployable repo.
+A hardened, fully observable Retrieval-Augmented Generation platform built with **FastAPI**, **Next.js 14**, **PostgreSQL + pgvector**, and **OpenTelemetry**. All benchmark numbers in this README were produced by scripts that ran and whose raw outputs are saved in `results/`.
 
-## Overview
+> **Eval metrics are PROVISIONAL** — queries in `evals/queries.jsonl` are `reviewed: false`. See `evals/REVIEW_SHEET.md` and the [human TODO](#human-todo).
 
-Most RAG demos stop at chat. This platform closes the loop: change the retrieval strategy → measure the same dataset → see what regressed, why, and where to look in the production trace.
-
-**Core capabilities:**
-- **Grounded chat** — answers cite retrieved sources with per-message latency
-- **Persisted eval runs** — every evaluation lands in Postgres with Hit@K, MRR, latency percentiles
-- **Run comparison** — compare two eval runs with per-metric deltas
-- **Query log explorer** — inspect every RAG request with full latency breakdown
-- **Production observability** — OpenTelemetry traces, Prometheus metrics, Grafana dashboards
+---
 
 ## Architecture
 
 ```mermaid
-graph TB
-    User([User]) --> Frontend[Next.js Frontend]
-    Frontend -->|HTTP/REST| Backend[FastAPI Backend]
-    Backend --> RAG[RAG Pipeline]
-    Backend --> Eval[Evaluation Engine]
-    RAG --> PG[(PostgreSQL + pgvector)]
-    RAG --> LLM[Groq LLM API]
-    RAG --> Embed[Local Embeddings]
-    Eval --> PG
-    Backend -->|OTLP| Tempo[Tempo]
-    Backend -->|/metrics| Prometheus[Prometheus]
-    Prometheus --> Grafana[Grafana]
+flowchart TD
+    Browser["Browser / Client"]
+    FE["Next.js 14\n(App Router + Server Components)"]
+    Proxy["Next.js API Route\n/api/v1/[...path]\n(server-only BACKEND_API_KEY)"]
+    BE["FastAPI Backend\n(uvicorn, asyncpg pool)"]
+    DB["PostgreSQL 16 + pgvector\nHNSW index · GIN FTS index"]
+    Models["ML Models (preloaded)\nall-MiniLM-L6-v2\ncross-encoder/ms-marco-MiniLM-L-6-v2"]
+    Groq["Groq API\nqwen/qwen3.8-27b"]
+    OTel["OTel Collector\n(OTLP gRPC)"]
+    Prom["Prometheus"]
+    Tempo["Grafana Tempo"]
+    Grafana["Grafana"]
+
+    Browser --> FE
+    FE --> Proxy
+    Proxy -- "BACKEND_API_KEY\n(never reaches browser)" --> BE
+    BE --> DB
+    BE -- "asyncio.to_thread\n+ Semaphore(2)" --> Models
+    BE -- "AsyncOpenAI\n+ retries + timeout" --> Groq
+    BE --> OTel
+    OTel --> Prom
+    OTel --> Tempo
+    Prom --> Grafana
     Tempo --> Grafana
 ```
 
-## Fixed Model Configuration
+**Request flow for a query:**
+1. Browser POSTs to Next.js `/api/v1/query` — no API key in JS bundle
+2. Next.js server route injects `BACKEND_API_KEY` and proxies to FastAPI
+3. FastAPI validates key (constant-time), checks rate limit, validates Pydantic model
+4. `retriever.py` runs the selected strategy (see below)
+5. For `/query/stream`, generation is streamed as SSE through the proxy back to the browser
+6. Every step emits OTel spans → Tempo; Prometheus counters/histograms scraped by Prometheus; logs as JSON with `trace_id`/`span_id`
 
-These are the fixed models selected for this version of the project:
-
-| Task | Model | Provider | Cost | Justification |
-|------|-------|----------|------|---------------|
-| **LLM** | `llama-3.3-70b-versatile` | Groq | Free | Fast inference (500+ tok/s), 128K context, strong RAG/QA performance, OpenAI-compatible API |
-| **Embeddings** | `all-MiniLM-L6-v2` | sentence-transformers (local) | Free | Runs locally, 384-dim, fast CPU inference, good semantic search quality, zero API cost |
-| **Reranker** | `cross-encoder/ms-marco-MiniLM-L-6-v2` | sentence-transformers (local) | Free | Local cross-encoder, strong reranking quality on MS MARCO, zero API cost |
-| **Query Rewriting** | `llama-3.3-70b-versatile` | Groq | Free | Same LLM — no benefit from a separate model for query reformulation |
-
-## Features
-
-- ✅ Document upload (PDF, TXT, DOCX)
-- ✅ Text extraction, chunking, local embedding
-- ✅ PostgreSQL + pgvector storage
-- ✅ 4 retrieval strategies (vector, hybrid/RRF, reranking, multi-query)
-- ✅ RAG generation with citations
-- ✅ Evaluation engine (Hit@K, MRR, latency percentiles)
-- ✅ Run comparison with deltas
-- ✅ Regression detection (configurable threshold)
-- ✅ Query log explorer with latency breakdown
-- ✅ OpenTelemetry tracing (→ Tempo)
-- ✅ Prometheus metrics (histograms for P50/P95/P99)
-- ✅ Grafana dashboard (auto-provisioned)
-- ✅ Docker Compose deployment
-- ✅ CI/CD (GitHub Actions)
-- ✅ CLI evaluation runner for CI gating
-
-## RAG Pipeline
-
-```
-User Query
-    ↓
-Query Embedding (local all-MiniLM-L6-v2)
-    ↓
-Retrieval (selected strategy)
-    ↓
-Optional Reranking (local cross-encoder)
-    ↓
-Context Assembly
-    ↓
-LLM Generation (Groq llama-3.3-70b)
-    ↓
-Answer + Citations
-    ↓
-Persist Query Log + OTel Trace
-```
+---
 
 ## Retrieval Strategies
 
 | Strategy | How it works |
-|----------|-------------|
-| `vector-similarity` | Query embedding → pgvector cosine distance → top-K |
-| `hybrid-search` | Dense vector + PostgreSQL full-text search → Reciprocal Rank Fusion |
-| `reranking` | Vector retrieval (3×K candidates) → cross-encoder reranking → top-K |
-| `multi-query` | LLM generates 3 query reformulations → retrieve for each → deduplicate → top-K |
+|---|---|
+| **vector-similarity** | `all-MiniLM-L6-v2` → cosine distance → HNSW index (`pgvector`) |
+| **hybrid-search** | Vector + PostgreSQL FTS (`websearch_to_tsquery`, GIN index) fused with Reciprocal Rank Fusion (RRF k=20) |
+| **reranking** | Hybrid retrieves N=20 candidates → `cross-encoder/ms-marco-MiniLM-L-6-v2` rescores → top-k returned |
+| **multi-query** | 3 LLM-generated query variants run in parallel → results deduplicated by chunk id → RRF fusion |
 
-## Evaluation
+All CPU-bound ML (embedding, reranking) is offloaded via `asyncio.to_thread` behind `asyncio.Semaphore(ML_CONCURRENCY_LIMIT)`. Models are loaded once at startup in the FastAPI lifespan, never lazily.
 
-Run evaluations against a dataset to measure retrieval quality:
+---
 
-```bash
-# Via API
-curl -X POST http://localhost:8000/api/v1/evaluations/run \
-  -H "Content-Type: application/json" \
-  -d '{"strategy": "vector-similarity", "dataset_name": "default", "top_k": 5}'
+## Retrieval Quality (PROVISIONAL — awaiting human review of eval queries)
 
-# Via CLI (for CI)
-cd backend && python -m app.evaluation.cli --strategy vector-similarity
+Evaluated on 15 test-split queries (35 dev | 15 test; 15 keyword, 25 paraphrased, 10 hard). Differences under ~5 points are not reliable at this dataset size.
 
-# With regression threshold
-python -m app.evaluation.cli --strategy hybrid-search --threshold 0.02
-```
+| Strategy | R@1 | R@3 | R@5 | R@10 | MRR | nDCG@10 |
+|---|---|---|---|---|---|---|
+| random (baseline) | 0.00 | 0.00 | 0.00 | 0.00 | 0.0000 | 0.0000 |
+| bm25-only (baseline) | 0.20 | 0.40 | 0.40 | 0.40 | 0.3278 | 0.3376 |
+| vector-similarity | 0.47 | 0.60 | 0.67 | 0.67 | 0.4556 | 0.5094 |
+| hybrid-search | 0.47 | 0.67 | **0.70** | 0.70 | **0.5422** | **0.5739** |
+| reranking (N=20) | 0.60 | 0.67 | 0.67 | 0.67 | 0.6611 | 0.6629 |
+| multi-query | 0.33 | 0.60 | 0.67 | 0.67 | 0.4328 | 0.4916 |
 
-Metrics calculated: Hit@1, Hit@3, Hit@5, MRR, Avg/P50/P95 latency.
+Reranking has the best MRR (precision at top-1) but costs ~1.3 s/request CPU vs 37 ms for vector. Hybrid offers the best Recall@5 at a moderate latency cost. All numbers are PROVISIONAL until `evals/REVIEW_SHEET.md` is reviewed.
 
-Regression detection: if Hit@5 or MRR drops below threshold vs. previous run, exit code 1.
+---
 
-## Observability
+## Latency Benchmarks (retrieval only, no LLM call)
 
-This project includes a complete, production-ready observability stack using OpenTelemetry and Prometheus.
+500 requests per strategy × 2 concurrency levels, 20 warmup dropped. Measured locally on CPU-only hardware. p99 is **not statistically meaningful** at n=500.
 
-### Architecture
-```mermaid
-graph TB
-    Backend[FastAPI Backend] -->|OTLP Traces| OTel[OpenTelemetry Collector]
-    Backend -->|/metrics endpoint| Prometheus[Prometheus]
-    OTel -->|OTLP| Tempo[Tempo]
-    OTel -.->|OTLP (Prod)| Hosted[Grafana Cloud / External]
-    Prometheus --> Grafana[Grafana]
-    Tempo --> Grafana
-```
+| Strategy | Concurrency | p50 (ms) | p95 (ms) | RPS | Errors |
+|---|---|---|---|---|---|
+| vector-similarity | 1 | 37 | 47 | 28.1 | 0 |
+| hybrid-search | 1 | 68 | 110 | 13.1 | 0 |
+| reranking (CPU CrossEncoder) | 1 | 1,257 | 1,892 | 0.73 | 0 |
+| vector-similarity | 8 | 261 | 323 | 30.2 | 0 |
+| hybrid-search | 8 | 399 | 677 | 18.5 | 0 |
+| reranking (semaphore=2) | 8 | 8,983 | 10,498 | 0.88 | 0 |
 
-1. **OpenTelemetry (OTel)** instrumented via the Python SDK generates distributed traces for every request.
-2. **OpenTelemetry Collector** receives traces, batches them, and routes them to trace backends.
-3. **Tempo** acts as the local trace storage backend.
-4. **Prometheus** periodically scrapes the `/metrics` endpoint to collect aggregated counters and histograms.
-5. **Grafana** visualizes both metrics (dashboards) and traces (query exploration).
+**Generation** (paced, 10 requests, 4.5 s inter-request to avoid rate limit): p50 = 774 ms, 0 HTTP 429s, 10/10 success. Source: `results/latency_summary_20261128_154044.json`.
 
-### Distributed Tracing
-A single RAG query (`POST /query`) becomes a distributed trace with the following structure:
-```
-POST /query
-│
-├── query_processing
-├── query_embedding (attr: model, latency)
-├── vector_retrieval (attr: top_k, chunk_count)
-├── reranking (if applicable, attr: model)
-├── prompt_construction
-└── llm_generation (attr: model, token_usage)
-```
+---
 
-### Prometheus Metrics
-The backend exposes prometheus metrics at `/metrics`:
-- **Counters**: `rag_queries_total`, `rag_query_errors_total`, `documents_ingested_total`, `evaluation_runs_total`
-- **Histograms**: `rag_query_latency_seconds`, `rag_retrieval_latency_seconds`, `rag_embedding_latency_seconds`, `rag_generation_latency_seconds`, `rag_reranking_latency_seconds`, `evaluation_duration_seconds`, `rag_retrieved_documents_count`
-- **Gauges**: `rag_active_queries`
+## Event-Loop Isolation Proof
 
-### Local Observability Stack
-Run `docker compose up` to start the local observability stack (OTel Collector, Tempo, Prometheus, Grafana). 
-View the auto-provisioned **RAG Platform Overview** dashboard at `http://localhost:3001` (admin/admin).
-Explore traces by querying the Tempo data source in Grafana based on `trace_id` returned in the API response.
+| Phase | `/health` latency during 600 ms embed |
+|---|---|
+| Before `asyncio.to_thread` | **619 ms** (health blocked by embedding) |
+| After `asyncio.to_thread` | **17 ms** (health unaffected) |
 
-### Production Telemetry (OTLP Export)
-Do **not** run Grafana/Tempo/Prometheus on your production application servers. Instead, configure the backend to export directly to a hosted OTLP endpoint (e.g., Grafana Cloud, Datadog) using environment variables:
-```env
-OTEL_ENABLED=true
-OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp-gateway-xxx.grafana.net/otlp
-OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic xxxxxxxx
-PROMETHEUS_ENABLED=true
-```
-If the exporter fails (e.g., hosted service is down), the RAG application will log a warning but **will continue to serve RAG requests normally** (no single point of failure).
+Source: `results/event_loop_before.json`, `results/event_loop_after.json`.
 
-## API
+---
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/v1/health` | Health check |
-| GET | `/api/v1/dashboard` | Dashboard stats |
-| GET | `/api/v1/documents` | List documents |
-| POST | `/api/v1/documents/ingest` | Upload & ingest document |
-| DELETE | `/api/v1/documents/{id}` | Delete document |
-| POST | `/api/v1/query` | RAG query |
-| GET | `/api/v1/queries` | List query logs |
-| GET | `/api/v1/queries/{id}` | Query detail |
-| GET | `/api/v1/evaluations` | List eval runs |
-| GET | `/api/v1/evaluations/{id}` | Eval run detail |
-| POST | `/api/v1/evaluations/run` | Run evaluation |
-| GET | `/api/v1/evaluations/compare/{a}/{b}` | Compare two runs |
-| GET | `/metrics` | Prometheus metrics |
+## Index Performance (EXPLAIN ANALYZE)
 
-Interactive docs: http://localhost:8000/docs
+| Query type | Method | Exec time | Buffers |
+|---|---|---|---|
+| Vector similarity | HNSW index scan | **0.323 ms** | 359 |
+| Vector similarity | Seq Scan (baseline) | 1.354 ms | 2,168 |
+| Full-text search | GIN bitmap scan | **14.549 ms** | 165 |
+| Full-text search | Seq Scan (baseline) | 52.806 ms | 2,168 |
+
+Full plans saved to `docs/explain/vector_hnsw_explain.txt` and `docs/explain/fts_gin_explain.txt`.
+
+---
+
+## API Endpoints
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| GET | `/health` | None | Liveness — returns 200 immediately |
+| GET | `/ready` | None | Readiness — checks DB pool + model loaded |
+| GET | `/metrics` | None | Prometheus scrape endpoint |
+| POST | `/api/v1/query` | `X-API-Key` | RAG query (non-streaming) |
+| POST | `/api/v1/query/stream` | `X-API-Key` | RAG query with SSE streaming |
+| POST | `/api/v1/retrieve` | `X-API-Key` | Retrieve chunks without generation |
+| POST | `/api/v1/ingest` | `X-API-Key` | Ingest a document |
+| GET | `/api/v1/documents` | `X-API-Key` | List documents |
+| POST | `/api/v1/evaluate` | `X-API-Key` | Run evaluation harness |
+
+**Strategy enum**: `vector-similarity` | `hybrid-search` | `reranking` | `multi-query`. Invalid → 422. Rate limit exceeded → 429. Upstream timeout → 504. Auth failure → 401. All errors return `{"error": "...", "request_id": "...", "trace_id": "..."}` — no stack traces or provider details leak to clients.
+
+---
 
 ## Database Schema
 
-```mermaid
-erDiagram
-    documents ||--o{ chunks : "has"
-    documents {
-        uuid id PK
-        string filename
-        string file_type
-        int file_size
-        string status
-        int chunk_count
-        datetime created_at
-    }
-    chunks {
-        uuid id PK
-        uuid document_id FK
-        text content
-        int chunk_index
-        vector embedding
-        json metadata
-    }
-    query_logs {
-        uuid id PK
-        text question
-        text answer
-        string retrieval_strategy
-        json retrieved_chunk_ids
-        float latency_ms
-        float embedding_latency_ms
-        float retrieval_latency_ms
-        float generation_latency_ms
-        json token_usage
-        string trace_id
-        datetime created_at
-    }
-    evaluation_runs {
-        uuid id PK
-        string strategy
-        string dataset_name
-        int total_cases
-        float hit_at_1
-        float hit_at_3
-        float hit_at_5
-        float mrr
-        float avg_latency_ms
-        float p50_latency_ms
-        float p95_latency_ms
-        json case_results
-        boolean regression_detected
-        datetime created_at
-    }
+```sql
+-- documents: one row per ingested file
+documents (id UUID PK, filename TEXT, content_hash TEXT, status TEXT, created_at TIMESTAMP)
+-- partial unique index prevents duplicate completed docs:
+UNIQUE INDEX uq_documents_completed_content_hash ON documents(content_hash)
+  WHERE status='completed' AND content_hash IS NOT NULL
+
+-- chunks: 512-char overlapping text segments with 384-dim embeddings
+chunks (id UUID PK, document_id UUID FK, content TEXT, embedding VECTOR(384),
+        chunk_index INT, created_at TIMESTAMP)
+-- HNSW index for fast approximate nearest-neighbour:
+INDEX idx_chunks_embedding_hnsw USING hnsw(embedding vector_cosine_ops) WITH (m=16, ef_construction=64)
+-- GIN index for full-text search:
+INDEX idx_chunks_content_fts USING gin(to_tsvector('english', content))
+
+-- query_logs: every query + latency + strategy for observability
+query_logs (id UUID PK, question TEXT, strategy TEXT, latency_ms FLOAT, ...)
+
+-- evaluation_runs: per-strategy eval results
+evaluation_runs (id UUID PK, strategy TEXT, metrics JSONB, created_at TIMESTAMP)
 ```
 
-## Local Development
+Schema managed by **Alembic** migrations. Run `alembic upgrade head` before starting the backend.
+
+---
+
+## Quick Start
 
 ### Prerequisites
-- Docker & Docker Compose
-- Groq API key (free at https://console.groq.com)
+- Docker Desktop ≥ 24, Docker Compose plugin
+- A Groq API key (free tier works; paced generation to stay under 8k TPM)
 
-### Quick Start
+### 1. Clone and configure
 
 ```bash
-# 1. Clone and configure
+git clone https://github.com/your-org/ragops
+cd ragops
 cp .env.example .env
-# Edit .env — set GROQ_API_KEY
-
-# 2. Start everything
-docker compose up --build
-
-# 3. Access
-# Frontend:  http://localhost:3000
-# Backend:   http://localhost:8000
-# API Docs:  http://localhost:8000/docs
-# Grafana:   http://localhost:3001  (admin/admin)
-# Prometheus: http://localhost:9090
+# Edit .env — set GROQ_API_KEY, generate API_KEY and BACKEND_API_KEY:
+python -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
 
-### Without Docker
+### 2. Start the stack
 
 ```bash
-# Backend
-cd backend
-pip install -r requirements.txt
-uvicorn app.main:app --reload --port 8000
+# If local PostgreSQL occupies port 5432:
+export POSTGRES_PORT=5433
 
-# Frontend
-cd frontend
-npm install
-npm run dev
+docker compose -p ragops up -d --build
+# Backend has a 60-second start_period for model download on first run
+docker compose -p ragops logs backend -f
 ```
 
-## Docker
+Wait until you see `Application startup complete`.
+
+### 3. Seed the corpus and run migrations
 
 ```bash
-docker compose up --build        # Start all services
-docker compose up -d             # Detached mode
-docker compose down              # Stop
-docker compose down -v           # Stop + remove volumes
-docker compose logs backend -f   # Follow backend logs
+# Alembic runs automatically in the backend entrypoint
+# Seed the 14-document evaluation corpus:
+python scripts/seed.py
 ```
+
+### 4. Verify
+
+```bash
+curl http://localhost:8000/health
+curl http://localhost:8000/ready
+curl -X POST http://localhost:8000/api/v1/retrieve \
+  -H "X-API-Key: $(grep ^API_KEY .env | cut -d= -f2)" \
+  -H "Content-Type: application/json" \
+  -d '{"question":"How does HNSW indexing work?","strategy":"vector-similarity","top_k":5}'
+```
+
+### 5. Open the frontend
+
+Navigate to `http://localhost:3000`.
+
+Observability:
+- **Grafana**: http://localhost:3001 (admin/admin)
+- **Prometheus**: http://localhost:9090
+- **Tempo**: via Grafana Explore
+
+---
 
 ## Environment Variables
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `GROQ_API_KEY` | Groq API key (free tier) | Required |
-| `DATABASE_URL` | PostgreSQL connection string | `postgresql+asyncpg://raguser:ragpass@postgres:5432/ragdb` |
-| `LLM_MODEL` | LLM model name | `llama-3.3-70b-versatile` |
-| `EMBEDDING_MODEL` | Embedding model | `all-MiniLM-L6-v2` |
-| `RERANKER_MODEL` | Reranker model | `cross-encoder/ms-marco-MiniLM-L-6-v2` |
-| `CHUNK_SIZE` | Characters per chunk | `512` |
-| `CHUNK_OVERLAP` | Overlap between chunks | `50` |
-| `TOP_K` | Default retrieval count | `5` |
-| `EVAL_REGRESSION_THRESHOLD` | Max acceptable metric drop | `0.02` |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | Tempo endpoint | `http://tempo:4317` |
+All config in `backend/app/core/config.py` (pydantic-settings). Full reference in `.env.example`. Key variables:
 
-## Testing
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `API_KEY` | ✅ | — | Backend auth key (never `NEXT_PUBLIC_`) |
+| `BACKEND_API_KEY` | ✅ | — | Key used by Next.js proxy only |
+| `GROQ_API_KEY` | ✅ | — | Groq LLM API key |
+| `DATABASE_URL` | ✅ | — | asyncpg connection string |
+| `LLM_MODEL` | — | `qwen/qwen3.8-27b` | Groq model name |
+| `CORS_ORIGINS` | — | `http://localhost:3000` | Comma-separated allowed origins |
+| `ML_CONCURRENCY_LIMIT` | — | `2` | Max simultaneous embed/rerank threads |
+| `RERANKER_ENABLED` | — | `true` | Disable cross-encoder for cost/latency |
+| `RERANK_CANDIDATES` | — | `20` | Candidate pool size for reranking |
+| `RRF_K` | — | `20` | RRF fusion constant |
+| `TOP_K` | — | `5` | Default chunks returned |
+| `RATE_LIMIT_QUERY` | — | `30/minute` | Per-IP query rate limit |
+| `OTEL_ENABLED` | — | `true` | Enable OpenTelemetry tracing |
+
+---
+
+## Vercel Deployment
+
+Set these environment variables in the Vercel dashboard (Settings → Environment Variables):
+
+| Vercel Variable | Value |
+|---|---|
+| `BACKEND_API_KEY` | Generate: `python -c "import secrets; print(secrets.token_urlsafe(32))"` |
+| `API_URL_SERVER` | Your backend URL (server-side, e.g. `https://api.your-domain.com`) |
+| `NEXT_PUBLIC_API_URL` | Same URL (browser-visible, no key) |
+| `GROQ_API_KEY` | Your Groq API key |
+| `DATABASE_URL` | `postgresql+asyncpg://...` to your production DB |
+
+> The `NEXT_PUBLIC_API_KEY` variable has been **removed**. The API key never reaches the browser. Verify after build: `grep -r "BACKEND_API_KEY" .next/` should return 0 matches.
+
+---
+
+## Observability
+
+The stack is wired end-to-end with OpenTelemetry:
+
+- **FastAPI** auto-instrumented (`opentelemetry-instrumentation-fastapi`)
+- **asyncpg / SQLAlchemy** auto-instrumented (`opentelemetry-instrumentation-sqlalchemy`)
+- **HTTPX** auto-instrumented (Groq calls appear as spans)
+- Structlog JSON logs include `trace_id` and `span_id` from active OTel context
+- Custom Prometheus metrics: `rag_reranking_latency_seconds`, `rag_requests_total`, `llm_tokens_total`, `query_cache_hits_total`, `query_cache_misses_total`
+- Prometheus alert rules in `observability/prometheus/alerts.yml` (3 rules: high error rate, high p95 latency, DB pool exhaustion)
+- Grafana dashboard provisioned automatically at `observability/grafana/dashboards/rag-overview.json`
+
+Run the observability verifier script after the stack is healthy:
+```bash
+python scripts/verify_observability.py --generate-traffic \
+  --api-key $(grep ^API_KEY .env | cut -d= -f2) \
+  --backend-url http://localhost:8000 \
+  --prometheus-url http://localhost:9090 \
+  --tempo-url http://localhost:3200 \
+  --grafana-url http://localhost:3001
+```
+
+---
+
+## Tests
 
 ```bash
+# Backend (requires ragdb_test postgres with pgvector)
 cd backend
-pytest tests/ -v                # Run all tests
-pytest tests/ -v --tb=long      # With full tracebacks
-pytest tests/ --cov=app         # With coverage
+TEST_DATABASE_URL=postgresql+asyncpg://raguser:ragpass@127.0.0.1:5433/ragdb_test \
+  .venv/Scripts/python -m pytest tests/ -v --cov=app
+# → 65 passed, 71% coverage
+
+# Frontend
+cd frontend
+npm test
+# → 4 passed
+
+# Eval dataset validation
+python -m evals.validate
+# → 50 queries passed (reviewed=0, all PROVISIONAL until human review)
 ```
 
-Tests cover: chunking, text extraction, evaluation metrics (Hit@K, MRR, percentile), retriever factory, prompt templates, API endpoints.
+CI runs on GitHub Actions: `.github/workflows/ci.yml`
+- Bandit security scan
+- Secret scan (no `BACKEND_API_KEY` or `NEXT_PUBLIC_API_KEY` in `.next/` bundle)
+- pgvector integration tests (service container)
+- Frontend lint + tsc + vitest + build
 
-No paid API calls required for tests.
+---
 
-## CI/CD
+## Known Limitations
 
-GitHub Actions workflow (`.github/workflows/ci.yml`):
-1. Backend: install deps → run pytest
-2. Frontend: install deps → typecheck → build
-3. Docker: build both images
+| Limitation | Impact | Mitigation |
+|---|---|---|
+| CrossEncoder runs on CPU | Reranking p50 = 1.26 s single-threaded | GPU instance or switch to Cohere Rerank API |
+| Groq free tier: 8k TPM / 1k RPM | Generation rate-limited at scale | Paced requests; switch to pay-as-you-go |
+| Eval set: 50 queries, 0 reviewed | Metrics are PROVISIONAL | Human review of `evals/REVIEW_SHEET.md` |
+| p99 at n=500 not statistically meaningful | Stated explicitly in all benchmark output | Need n≥10,000 for reliable p99 |
+| Multi-query strategy calls LLM for query expansion | 3× LLM calls per request | Cached expansions (not yet implemented) |
+| No auth beyond API key | Single-tenant only | Add JWT/OAuth2 for multi-user |
+| `RERANK_CANDIDATES=20` with corpus of 792 chunks | May not scale to larger corpora | Tune `HYBRID_CANDIDATE_MULTIPLIER` |
 
-No paid API dependencies in CI.
+---
 
-## Production Deployment
+## Project Structure
 
-| Component | Recommended | Alternative |
-|-----------|-------------|-------------|
-| Frontend | Vercel | Netlify, Cloudflare Pages |
-| Backend | Render, Railway, Fly.io | Any Docker host |
-| Database | Neon, Supabase | Any managed PostgreSQL with pgvector |
-| Observability | Grafana Cloud | Self-hosted |
-
-## Final Deployment Checklist
-
-**LOCAL**
-- [x] Backend starts
-- [x] Frontend starts
-- [x] PostgreSQL/pgvector works
-- [x] Document ingestion works
-- [x] RAG query works
-- [x] Evaluation works
-- [x] `/metrics` works
-- [x] OpenTelemetry traces generated
-- [x] Prometheus receives metrics
-- [x] Tempo receives traces
-- [x] Grafana displays metrics
-- [x] Grafana displays traces
-
-**PRODUCTION**
-- [ ] Backend deployed
-- [ ] Frontend deployed
-- [ ] Database connected
-- [ ] Environment variables configured
-- [ ] CORS configured
-- [ ] RAG query works remotely
-- [ ] Production telemetry export configured
-- [ ] Production traces verified
-- [ ] Production metrics verified
-- [ ] Telemetry failure does not break RAG
-
-## Performance Benchmarking
-
-**Methodology:** Run `POST /api/v1/evaluations/run` for each strategy against the bundled 10-case evaluation dataset.
-
-**Current status:** Run benchmark to populate. Upload the sample document (`data/sample_docs/rag_fundamentals.txt`), then run evaluations.
-
-```bash
-# Run all strategies
-for strategy in vector-similarity hybrid-search reranking multi-query; do
-  curl -X POST http://localhost:8000/api/v1/evaluations/run \
-    -H "Content-Type: application/json" \
-    -d "{\"strategy\": \"$strategy\", \"dataset_name\": \"default\", \"top_k\": 5}"
-done
+```
+RAGOps/
+├── backend/
+│   ├── app/
+│   │   ├── core/          # config.py, exceptions.py, logging.py, security.py, rate_limit.py
+│   │   ├── db/            # database.py (asyncpg pool)
+│   │   ├── rag/           # embeddings.py, llm.py, retriever.py, ingestor.py, cache.py
+│   │   ├── api/           # routes.py
+│   │   └── observability/ # metrics.py
+│   ├── alembic/           # DB migrations
+│   └── tests/             # 65 tests, 71% coverage
+├── frontend/
+│   ├── app/
+│   │   ├── api/v1/[...path]/ # Server-side proxy (BACKEND_API_KEY)
+│   │   └── chat/, settings/, documents/, ...
+│   └── __tests__/
+├── data/corpus/           # 14 public docs + SOURCES.md
+├── evals/                 # queries.jsonl, validate.py, run.py, REVIEW_SHEET.md
+├── observability/
+│   ├── prometheus/        # prometheus.yml, alerts.yml
+│   ├── grafana/           # dashboards, datasources
+│   └── otel-collector/    # otel-collector-config.yml
+├── docs/explain/          # EXPLAIN ANALYZE outputs (HNSW + GIN)
+├── results/               # Latency benchmarks, eval results, event-loop proof
+├── scripts/               # seed.py, verify_observability.py, benchmark_latency.py
+├── .env.example
+├── docker-compose.yml
+└── RESULTS.md             # Detailed results with all PROVISIONAL caveats
 ```
 
-Results are persisted in PostgreSQL and visible in the Evaluations page.
+---
 
-## Limitations
+## Human TODO
 
-- Embedding model (all-MiniLM-L6-v2) has a 256-token context window — longer chunks are truncated
-- Groq free tier has rate limits (30 RPM, 100K tokens/day for 70B model)
-- No authentication/authorization beyond API key
-- Single-user — no multi-tenancy
-- No streaming responses
-- Reranking adds latency (runs locally on CPU)
+Before claiming final metrics:
 
-## Future Improvements
+1. **Review eval queries**: Read `evals/REVIEW_SHEET.md`. For each query, verify the passage actually answers it. Set `"reviewed": true` in `evals/queries.jsonl` for passing queries. Run `python -m evals.validate` to confirm 0 unreviewed queries before final eval run.
+2. **Set Vercel env vars**: See the [Vercel Deployment](#vercel-deployment) section above.
+3. **Inspect Grafana**: After `docker compose up`, open http://localhost:3001 and verify "RAG Platform Overview" dashboard shows data after a few queries.
+4. **Run verify_observability.py** against live stack and save output to `results/verify_observability_output.txt`.
 
-- Upgrade to a stronger embedding model (e.g., BGE-M3, Qwen3-Embedding)
-- Add streaming RAG responses
-- Implement Alembic migrations for schema evolution
-- Add answer faithfulness evaluation (LLM-as-judge)
-- User authentication and RBAC
-- Async document ingestion with background workers
-- Chunking strategy experimentation (semantic chunking)
-- PDF page-level source citations
+---
+
+## License
+
+MIT. Corpus documents are redistributed under their original licenses — see `data/corpus/SOURCES.md`.

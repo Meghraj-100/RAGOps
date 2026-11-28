@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import os
 import sys
+import time
 from pathlib import Path
 
 import httpx
@@ -23,15 +24,21 @@ def seed_via_api(corpus_dir: Path, base_url: str, api_key: str) -> None:
     headers = {"X-API-Key": api_key} if api_key else {}
     with httpx.Client(base_url=base_url, headers=headers, trust_env=False, timeout=120.0) as client:
         for path in files:
-            with path.open("rb") as fh:
-                resp = client.post(
-                    "/api/v1/documents/ingest",
-                    files={"file": (path.name, fh, "text/plain")},
-                )
-            if resp.status_code not in (200, 201):
-                raise RuntimeError(f"Failed to ingest {path.name}: {resp.status_code} {resp.text}")
-            data = resp.json()
-            print(f"Ingested {path.name}: id={data['id']} chunks={data['chunk_count']} status={data['status']}")
+            for attempt in range(5):
+                with path.open("rb") as fh:
+                    resp = client.post(
+                        "/api/v1/documents/ingest",
+                        files={"file": (path.name, fh, "text/plain")},
+                    )
+                if resp.status_code == 429:
+                    print(f"Rate limited on {path.name}, sleeping 15s...")
+                    time.sleep(15)
+                    continue
+                if resp.status_code not in (200, 201):
+                    raise RuntimeError(f"Failed to ingest {path.name}: {resp.status_code} {resp.text}")
+                data = resp.json()
+                print(f"Ingested {path.name}: id={data['id']} chunks={data['chunk_count']} status={data['status']}")
+                break
 
 
 async def seed_direct(corpus_dir: Path, db_url: str | None = None) -> None:
