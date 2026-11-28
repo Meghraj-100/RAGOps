@@ -28,6 +28,7 @@ from app.observability.metrics import (
     RAG_RETRIEVAL_LATENCY,
     RAG_RETRIEVED_DOCUMENTS,
 )
+from app.rag.cache import query_cache
 from app.rag.pipeline import run_rag_pipeline, run_rag_pipeline_stream
 from app.schemas.schemas import (
     DashboardStats,
@@ -203,6 +204,7 @@ async def delete_document(doc_id: UUID, db: AsyncSession = Depends(get_db)):
     if not doc:
         raise NotFoundAppError("Document not found.")
     await db.delete(doc)
+    query_cache.invalidate_all()
 
 
 # ── Query ───────────────────────────────────────────────────────
@@ -226,7 +228,14 @@ async def query(
     start = time.perf_counter()
     try:
         RAG_QUERIES_TOTAL.labels(strategy=strategy).inc()
-        result = await run_rag_pipeline(req.question, strategy, req.top_k, db)
+        bypass_cache = request.headers.get("X-Bypass-Cache", "").lower() == "true"
+        result = await run_rag_pipeline(
+            req.question,
+            strategy,
+            req.top_k,
+            db,
+            bypass_cache=bypass_cache,
+        )
 
         RAG_QUERY_LATENCY.labels(strategy=strategy).observe(time.perf_counter() - start)
         RAG_RETRIEVAL_LATENCY.labels(strategy=strategy).observe(result.retrieval_latency_ms / 1000)

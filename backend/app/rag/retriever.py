@@ -147,20 +147,32 @@ async def _vector_search_by_embedding(
     db: AsyncSession,
     limit: int,
 ) -> list[RetrievedChunk]:
+    settings = get_settings()
+    ef_search = int(settings.hnsw_ef_search)
+    bind = getattr(db, "bind", None)
+    if bind is not None and getattr(getattr(bind, "dialect", None), "name", "") == "postgresql":
+        await db.execute(text(f"SET LOCAL hnsw.ef_search = {ef_search}"))
+
     result = await db.execute(
         text(
             """
-            SELECT c.id, c.document_id, c.content, c.chunk_index,
+            SELECT tc.id, tc.document_id, tc.content, tc.chunk_index,
                    d.filename AS document_filename,
-                   1 - (c.embedding <=> CAST(:embedding AS vector)) AS score
-            FROM chunks c
-            JOIN documents d ON d.id = c.document_id
+                   1 - tc.distance AS score
+            FROM (
+                SELECT c.id, c.document_id, c.content, c.chunk_index,
+                       (c.embedding <=> CAST(:embedding AS vector)) AS distance
+                FROM chunks c
+                ORDER BY c.embedding <=> CAST(:embedding AS vector)
+                LIMIT :scan_limit
+            ) tc
+            JOIN documents d ON d.id = tc.document_id
             WHERE d.status = 'completed'
-            ORDER BY c.embedding <=> CAST(:embedding AS vector)
+            ORDER BY tc.distance ASC
             LIMIT :limit
             """
         ),
-        {"embedding": str(query_embedding), "limit": limit},
+        {"embedding": str(query_embedding), "scan_limit": limit * 2, "limit": limit},
     )
     return _rows_to_chunks(result.fetchall())
 

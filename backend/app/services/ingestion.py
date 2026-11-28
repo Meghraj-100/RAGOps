@@ -15,6 +15,7 @@ from app.core.exceptions import PayloadTooLargeError, ValidationAppError
 from app.db.database import get_session_factory
 from app.models.models import Chunk, Document
 from app.observability.metrics import DOCUMENTS_INGESTED
+from app.rag.cache import query_cache
 from app.rag.embeddings import embed_texts_async, get_ml_semaphore
 
 logger = structlog.get_logger()
@@ -172,10 +173,28 @@ async def ingest_document(
 
     _validate_file_magic(content, file_type)
 
+    content_hash = compute_content_hash(content)
+    existing_result = await db.execute(
+        select(Document).where(
+            Document.content_hash == content_hash,
+            Document.status == "completed",
+        )
+    )
+    existing_doc = existing_result.scalar_one_or_none()
+    if existing_doc is not None:
+        logger.info(
+            "ingestion_deduplicated",
+            filename=clean_filename,
+            existing_document_id=str(existing_doc.id),
+            content_hash=content_hash,
+        )
+        return existing_doc
+
     doc = Document(
         filename=clean_filename,
         file_type=file_type,
         file_size=len(content),
+        content_hash=content_hash,
         status="processing",
     )
     db.add(doc)
@@ -212,6 +231,7 @@ async def ingest_document(
         doc.status = "completed"
         doc.chunk_count = len(text_chunks)
         await db.flush()
+        query_cache.invalidate_all()
 
         DOCUMENTS_INGESTED.inc()
         logger.info("ingestion_complete", filename=clean_filename, chunks=len(text_chunks))

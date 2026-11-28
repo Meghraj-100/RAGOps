@@ -13,6 +13,7 @@ from app.db.database import get_session_factory
 from app.models.models import QueryLog
 from app.observability.metrics import LLM_TOKENS_TOTAL
 from app.observability.tracing import get_active_trace_id, get_tracer, record_span_error
+from app.rag.cache import query_cache
 from app.rag.llm import generate, generate_stream
 from app.rag.prompts import SYSTEM_PROMPT, USER_PROMPT_TEMPLATE
 from app.rag.retriever import RetrievedChunk, get_retriever
@@ -89,8 +90,9 @@ async def run_rag_pipeline(
     strategy: str,
     top_k: int,
     db: AsyncSession,
+    bypass_cache: bool = False,
 ) -> QueryResponse:
-    """Execute the full RAG pipeline: embed -> retrieve -> build_prompt -> llm_generate -> persist."""
+    """Execute the full RAG pipeline: cache check -> embed -> retrieve -> build_prompt -> llm_generate -> persist."""
     settings = get_settings()
     tracer = get_tracer()
     pipeline_start = time.perf_counter()
@@ -104,6 +106,26 @@ async def run_rag_pipeline(
         trace_id = get_active_trace_id()
 
         try:
+            cached = None if bypass_cache else query_cache.get(question, strategy, top_k)
+            if cached is not None:
+                total_latency = (time.perf_counter() - pipeline_start) * 1000
+                span.set_attribute("cache.hit", True)
+                return QueryResponse(
+                    query_log_id=query_log_id,
+                    question=question,
+                    answer=cached["answer"],
+                    sources=[SourceOut(**s) for s in cached["sources"]],
+                    strategy=strategy,
+                    num_chunks_retrieved=len(cached["sources"]),
+                    latency_ms=round(total_latency, 2),
+                    embedding_latency_ms=0.0,
+                    retrieval_latency_ms=0.0,
+                    generation_latency_ms=0.0,
+                    cache_hit=True,
+                    trace_id=trace_id,
+                )
+
+            span.set_attribute("cache.hit", False)
             retriever = get_retriever(strategy)
             chunks, emb_latency, ret_latency = await retriever.retrieve(question, db, top_k)
             span.set_attribute("retrieval.result_count", len(chunks))
@@ -143,17 +165,29 @@ async def run_rag_pipeline(
                 db.add(query_log)
                 await db.flush()
 
+            sources_out = _to_sources(chunks)
+            query_cache.set(
+                question,
+                strategy,
+                top_k,
+                {
+                    "answer": answer,
+                    "sources": [s.model_dump() for s in sources_out],
+                },
+            )
+
             return QueryResponse(
                 query_log_id=query_log_id,
                 question=question,
                 answer=answer,
-                sources=_to_sources(chunks),
+                sources=sources_out,
                 strategy=strategy,
                 num_chunks_retrieved=len(chunks),
                 latency_ms=round(total_latency, 2),
                 embedding_latency_ms=round(emb_latency, 2),
                 retrieval_latency_ms=round(ret_latency, 2),
                 generation_latency_ms=round(gen_latency, 2),
+                cache_hit=False,
                 trace_id=trace_id,
             )
 
