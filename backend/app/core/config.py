@@ -77,7 +77,7 @@ class Settings(BaseSettings):
     max_top_k: int = Field(default=20, ge=1, le=100)
     max_query_length: int = Field(default=2000, ge=1, le=20000)
     hybrid_candidate_multiplier: int = Field(default=4, ge=1, le=20)
-    rrf_k: int = Field(default=60, ge=1, le=1000)
+    rrf_k: int = Field(default=20, ge=1, le=1000)
     hybrid_vector_weight: float = Field(default=1.0, ge=0.0, le=10.0)
     hybrid_fts_weight: float = Field(default=1.0, ge=0.0, le=10.0)
     multi_query_variants: int = Field(default=3, ge=1, le=10)

@@ -64,6 +64,26 @@ def percentile(values: list[float], p: int) -> float:
     return float(np.percentile(values, p))
 
 
+def _normalize_ws(text: str) -> str:
+    return re.sub(r"\s+", " ", text.lower()).strip()
+
+
+def _passage_matches(chunk_content: str, passage: str) -> bool:
+    """Match a ground-truth passage to a chunk via normalized substring or >=80% token overlap."""
+    nc = _normalize_ws(chunk_content)
+    np_text = _normalize_ws(passage)
+    if not nc or not np_text:
+        return False
+    if np_text in nc:
+        return True
+    p_tokens = re.findall(r"[a-z0-9_]+", np_text)
+    if not p_tokens:
+        return False
+    c_tokens = set(re.findall(r"[a-z0-9_]+", nc))
+    overlap = sum(1 for t in p_tokens if t in c_tokens) / len(p_tokens)
+    return overlap >= 0.80
+
+
 async def run_evaluation(
     strategy: str,
     dataset_name: str,
@@ -84,10 +104,18 @@ async def run_evaluation(
     latencies = []
 
     for case in cases:
-        case_id = case.get("case_id", str(uuid.uuid4()))
-        question = case["question"]
-        expected_source = case.get("expected_source", "")
-        relevant_chunk_ids = case.get("relevant_chunk_ids", [])
+        case_id = case.get("case_id") or case.get("qid") or str(uuid.uuid4())
+        question = case.get("question") or case.get("query") or ""
+        relevant_chunk_ids = list(case.get("relevant_chunk_ids") or [])
+        relevant_passages = [
+            item.get("passage", "") for item in (case.get("relevant") or []) if item.get("passage")
+        ]
+
+        if not relevant_chunk_ids and not relevant_passages:
+            raise ValueError(
+                f"Evaluation case '{case_id}' has neither 'relevant_chunk_ids' nor 'relevant' passages. "
+                "Cannot compute honest retrieval metrics without ground-truth labels."
+            )
 
         try:
             start = time.perf_counter()
@@ -96,18 +124,17 @@ async def run_evaluation(
             latencies.append(latency)
 
             retrieved_ids = [c.chunk_id for c in chunks]
-
-            # If no specific chunk IDs provided, match by source filename
-            if not relevant_chunk_ids and expected_source:
+            if not relevant_chunk_ids and relevant_passages:
                 relevant_chunk_ids = [
-                    c.chunk_id for c in chunks
-                    if c.document_filename and expected_source.lower() in c.document_filename.lower()
+                    c.chunk_id
+                    for c in chunks
+                    if any(_passage_matches(c.content, p) for p in relevant_passages)
                 ]
 
-            h1 = calculate_hit_at_k(retrieved_ids, relevant_chunk_ids, 1) if relevant_chunk_ids else 0
-            h3 = calculate_hit_at_k(retrieved_ids, relevant_chunk_ids, 3) if relevant_chunk_ids else 0
-            h5 = calculate_hit_at_k(retrieved_ids, relevant_chunk_ids, 5) if relevant_chunk_ids else 0
-            mrr = calculate_mrr(retrieved_ids, relevant_chunk_ids) if relevant_chunk_ids else 0
+            h1 = calculate_hit_at_k(retrieved_ids, relevant_chunk_ids, 1) if relevant_chunk_ids else 0.0
+            h3 = calculate_hit_at_k(retrieved_ids, relevant_chunk_ids, 3) if relevant_chunk_ids else 0.0
+            h5 = calculate_hit_at_k(retrieved_ids, relevant_chunk_ids, 5) if relevant_chunk_ids else 0.0
+            mrr = calculate_mrr(retrieved_ids, relevant_chunk_ids) if relevant_chunk_ids else 0.0
 
             hit_at_1_scores.append(h1)
             hit_at_3_scores.append(h3)

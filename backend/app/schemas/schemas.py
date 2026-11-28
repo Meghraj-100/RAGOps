@@ -108,6 +108,17 @@ class QueryResponse(BaseModel):
     trace_id: Optional[str] = None
 
 
+class RetrieveResponse(BaseModel):
+    question: str
+    sources: list[SourceOut]
+    strategy: str
+    num_chunks_retrieved: int
+    latency_ms: float
+    embedding_latency_ms: float
+    retrieval_latency_ms: float
+    trace_id: Optional[str] = None
+
+
 # ── Query Log ───────────────────────────────────────────────────
 class QueryLogOut(BaseModel):
     id: UUID

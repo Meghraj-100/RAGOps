@@ -1,81 +1,84 @@
-Total chunks: 195
+Total chunks: 792
 
 === 1. FTS Query: Sequential Scan (enable_indexscan=off, enable_bitmapscan=off) ===
-Limit  (cost=83.84..83.86 rows=10 width=576) (actual time=6.666..6.668 rows=10 loops=1)
-  Buffers: shared hit=28
-  ->  Sort  (cost=83.84..83.91 rows=27 width=576) (actual time=6.665..6.666 rows=10 loops=1)
+Limit  (cost=374.67..374.70 rows=10 width=535) (actual time=52.784..52.789 rows=10 loops=1)
+  Buffers: shared hit=87
+  ->  Sort  (cost=374.67..375.42 rows=297 width=535) (actual time=52.783..52.787 rows=10 loops=1)
         Sort Key: (ts_rank_cd(to_tsvector('english'::regconfig, c.content), '''vector'' | ''databas'' | ''cosin'' | ''similar'' | ''index'''::tsquery)) DESC
-        Sort Method: quicksort  Memory: 36kB
-        Buffers: shared hit=28
-        ->  Hash Join  (cost=1.12..83.26 rows=27 width=576) (actual time=0.594..6.656 rows=12 loops=1)
+        Sort Method: top-N heapsort  Memory: 34kB
+        Buffers: shared hit=87
+        ->  Hash Join  (cost=1.35..368.26 rows=297 width=535) (actual time=0.467..52.699 rows=276 loops=1)
               Hash Cond: (c.document_id = d.id)
-              Buffers: shared hit=25
-              ->  Seq Scan on chunks c  (cost=0.00..75.19 rows=27 width=547) (actual time=0.370..5.842 rows=12 loops=1)
+              Buffers: shared hit=84
+              ->  Seq Scan on chunks c  (cost=0.00..290.90 rows=297 width=508) (actual time=0.340..37.646 rows=276 loops=1)
                     Filter: (to_tsvector('english'::regconfig, content) @@ '''vector'' | ''databas'' | ''cosin'' | ''similar'' | ''index'''::tsquery)
-                    Rows Removed by Filter: 183
-                    Buffers: shared hit=24
-              ->  Hash  (cost=1.06..1.06 rows=5 width=41) (actual time=0.004..0.004 rows=5 loops=1)
+                    Rows Removed by Filter: 516
+                    Buffers: shared hit=83
+              ->  Hash  (cost=1.18..1.18 rows=14 width=39) (actual time=0.006..0.007 rows=14 loops=1)
                     Buckets: 1024  Batches: 1  Memory Usage: 9kB
                     Buffers: shared hit=1
-                    ->  Seq Scan on documents d  (cost=0.00..1.06 rows=5 width=41) (actual time=0.002..0.003 rows=5 loops=1)
+                    ->  Seq Scan on documents d  (cost=0.00..1.18 rows=14 width=39) (actual time=0.003..0.004 rows=14 loops=1)
                           Filter: ((status)::text = 'completed'::text)
                           Buffers: shared hit=1
 Planning:
-  Buffers: shared hit=43
-Planning Time: 0.251 ms
-Execution Time: 6.680 ms
+  Buffers: shared hit=44
+Planning Time: 0.274 ms
+Execution Time: 52.806 ms
 
 === 2. FTS Query: Default Planner ===
-Limit  (cost=83.84..83.86 rows=10 width=576) (actual time=6.534..6.536 rows=10 loops=1)
-  Buffers: shared hit=25
-  ->  Sort  (cost=83.84..83.91 rows=27 width=576) (actual time=6.533..6.534 rows=10 loops=1)
+Limit  (cost=293.89..293.91 rows=10 width=535) (actual time=14.525..14.527 rows=10 loops=1)
+  Buffers: shared hit=70
+  ->  Sort  (cost=293.89..294.63 rows=297 width=535) (actual time=14.524..14.526 rows=10 loops=1)
         Sort Key: (ts_rank_cd(to_tsvector('english'::regconfig, c.content), '''vector'' | ''databas'' | ''cosin'' | ''similar'' | ''index'''::tsquery)) DESC
-        Sort Method: quicksort  Memory: 36kB
-        Buffers: shared hit=25
-        ->  Hash Join  (cost=1.12..83.26 rows=27 width=576) (actual time=0.425..6.521 rows=12 loops=1)
+        Sort Method: top-N heapsort  Memory: 34kB
+        Buffers: shared hit=70
+        ->  Hash Join  (cost=50.50..287.47 rows=297 width=535) (actual time=0.134..14.467 rows=276 loops=1)
               Hash Cond: (c.document_id = d.id)
-              Buffers: shared hit=25
-              ->  Seq Scan on chunks c  (cost=0.00..75.19 rows=27 width=547) (actual time=0.368..5.953 rows=12 loops=1)
-                    Filter: (to_tsvector('english'::regconfig, content) @@ '''vector'' | ''databas'' | ''cosin'' | ''similar'' | ''index'''::tsquery)
-                    Rows Removed by Filter: 183
-                    Buffers: shared hit=24
-              ->  Hash  (cost=1.06..1.06 rows=5 width=41) (actual time=0.005..0.005 rows=5 loops=1)
+              Buffers: shared hit=70
+              ->  Bitmap Heap Scan on chunks c  (cost=49.15..210.11 rows=297 width=508) (actual time=0.047..0.139 rows=276 loops=1)
+                    Recheck Cond: (to_tsvector('english'::regconfig, content) @@ '''vector'' | ''databas'' | ''cosin'' | ''similar'' | ''index'''::tsquery)
+                    Heap Blocks: exact=58
+                    Buffers: shared hit=69
+                    ->  Bitmap Index Scan on idx_chunks_content_fts  (cost=0.00..49.07 rows=297 width=0) (actual time=0.040..0.041 rows=276 loops=1)
+                          Index Cond: (to_tsvector('english'::regconfig, content) @@ '''vector'' | ''databas'' | ''cosin'' | ''similar'' | ''index'''::tsquery)
+                          Buffers: shared hit=11
+              ->  Hash  (cost=1.18..1.18 rows=14 width=39) (actual time=0.007..0.008 rows=14 loops=1)
                     Buckets: 1024  Batches: 1  Memory Usage: 9kB
                     Buffers: shared hit=1
-                    ->  Seq Scan on documents d  (cost=0.00..1.06 rows=5 width=41) (actual time=0.002..0.003 rows=5 loops=1)
+                    ->  Seq Scan on documents d  (cost=0.00..1.18 rows=14 width=39) (actual time=0.003..0.005 rows=14 loops=1)
                           Filter: ((status)::text = 'completed'::text)
                           Buffers: shared hit=1
 Planning:
-  Buffers: shared hit=6
-Planning Time: 0.173 ms
-Execution Time: 6.548 ms
+  Buffers: shared hit=5
+Planning Time: 0.231 ms
+Execution Time: 14.549 ms
 
 === 3. FTS Query: GIN Index Scan (enable_seqscan=off) ===
-Limit  (cost=91.23..91.26 rows=10 width=576) (actual time=0.678..0.680 rows=10 loops=1)
-  Buffers: shared hit=21
-  ->  Sort  (cost=91.23..91.30 rows=27 width=576) (actual time=0.678..0.679 rows=10 loops=1)
+Limit  (cost=301.54..301.56 rows=10 width=535) (actual time=14.383..14.384 rows=10 loops=1)
+  Buffers: shared hit=93
+  ->  Sort  (cost=301.54..302.28 rows=297 width=535) (actual time=14.382..14.383 rows=10 loops=1)
         Sort Key: (ts_rank_cd(to_tsvector('english'::regconfig, c.content), '''vector'' | ''databas'' | ''cosin'' | ''similar'' | ''index'''::tsquery)) DESC
-        Sort Method: quicksort  Memory: 36kB
-        Buffers: shared hit=21
-        ->  Nested Loop  (cost=47.85..90.65 rows=27 width=576) (actual time=0.082..0.673 rows=12 loops=1)
-              Buffers: shared hit=21
-              ->  Bitmap Heap Scan on chunks c  (cost=47.71..80.03 rows=27 width=547) (actual time=0.018..0.027 rows=12 loops=1)
+        Sort Method: top-N heapsort  Memory: 34kB
+        Buffers: shared hit=93
+        ->  Nested Loop  (cost=49.29..295.12 rows=297 width=535) (actual time=0.110..14.330 rows=276 loops=1)
+              Buffers: shared hit=93
+              ->  Bitmap Heap Scan on chunks c  (cost=49.15..210.11 rows=297 width=508) (actual time=0.040..0.124 rows=276 loops=1)
                     Recheck Cond: (to_tsvector('english'::regconfig, content) @@ '''vector'' | ''databas'' | ''cosin'' | ''similar'' | ''index'''::tsquery)
-                    Heap Blocks: exact=6
-                    Buffers: shared hit=17
-                    ->  Bitmap Index Scan on idx_chunks_content_fts  (cost=0.00..47.70 rows=27 width=0) (actual time=0.015..0.015 rows=12 loops=1)
+                    Heap Blocks: exact=58
+                    Buffers: shared hit=69
+                    ->  Bitmap Index Scan on idx_chunks_content_fts  (cost=0.00..49.07 rows=297 width=0) (actual time=0.035..0.035 rows=276 loops=1)
                           Index Cond: (to_tsvector('english'::regconfig, content) @@ '''vector'' | ''databas'' | ''cosin'' | ''similar'' | ''index'''::tsquery)
                           Buffers: shared hit=11
-              ->  Memoize  (cost=0.14..0.61 rows=1 width=41) (actual time=0.001..0.001 rows=1 loops=12)
+              ->  Memoize  (cost=0.15..0.21 rows=1 width=39) (actual time=0.000..0.000 rows=1 loops=276)
                     Cache Key: c.document_id
                     Cache Mode: logical
-                    Hits: 10  Misses: 2  Evictions: 0  Overflows: 0  Memory Usage: 1kB
-                    Buffers: shared hit=4
-                    ->  Index Scan using documents_pkey on documents d  (cost=0.13..0.60 rows=1 width=41) (actual time=0.002..0.002 rows=1 loops=2)
+                    Hits: 264  Misses: 12  Evictions: 0  Overflows: 0  Memory Usage: 2kB
+                    Buffers: shared hit=24
+                    ->  Index Scan using documents_pkey on documents d  (cost=0.14..0.20 rows=1 width=39) (actual time=0.001..0.001 rows=1 loops=12)
                           Index Cond: (id = c.document_id)
                           Filter: ((status)::text = 'completed'::text)
-                          Buffers: shared hit=4
+                          Buffers: shared hit=24
 Planning:
-  Buffers: shared hit=6
-Planning Time: 0.185 ms
-Execution Time: 0.695 ms
+  Buffers: shared hit=5
+Planning Time: 0.196 ms
+Execution Time: 14.403 ms

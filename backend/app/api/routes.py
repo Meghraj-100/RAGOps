@@ -30,6 +30,7 @@ from app.observability.metrics import (
 )
 from app.rag.cache import query_cache
 from app.rag.pipeline import run_rag_pipeline, run_rag_pipeline_stream
+from app.rag.retriever import get_retriever
 from app.schemas.schemas import (
     DashboardStats,
     DocumentListResponse,
@@ -43,6 +44,8 @@ from app.schemas.schemas import (
     QueryLogOut,
     QueryRequest,
     QueryResponse,
+    RetrieveResponse,
+    SourceOut,
 )
 from app.services.ingestion import ALLOWED_EXTENSIONS, ingest_document
 
@@ -289,6 +292,55 @@ async def query_stream(
             "Cache-Control": "no-cache",
             "X-Accel-Buffering": "no",
         },
+    )
+
+
+@router.post("/retrieve", response_model=RetrieveResponse, dependencies=[Depends(verify_api_key)])
+@limiter.limit(lambda: get_settings().rate_limit_query)
+async def retrieve_only(
+    request: Request,
+    req: QueryRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Execute retrieval only (no LLM generation) for retrieval benchmarking."""
+    from app.observability.tracing import get_active_trace_id
+
+    settings = get_settings()
+    if len(req.question) > settings.max_query_length:
+        raise ValidationAppError(f"question exceeds max length of {settings.max_query_length}.")
+    if req.top_k > settings.max_top_k:
+        raise ValidationAppError(f"top_k exceeds configured maximum of {settings.max_top_k}.")
+
+    strategy = req.strategy.value
+    request.state.rag_strategy = strategy
+    start = time.perf_counter()
+    retriever = get_retriever(strategy)
+    chunks, emb_lat, ret_lat = await retriever.retrieve(req.question, db, req.top_k)
+    total_ms = (time.perf_counter() - start) * 1000
+
+    RAG_RETRIEVAL_LATENCY.labels(strategy=strategy).observe(ret_lat / 1000)
+    RAG_EMBEDDING_LATENCY.observe(emb_lat / 1000)
+    RAG_RETRIEVED_DOCUMENTS.labels(strategy=strategy).observe(len(chunks))
+
+    return RetrieveResponse(
+        question=req.question,
+        sources=[
+            SourceOut(
+                chunk_id=c.chunk_id,
+                document_id=c.document_id,
+                document_filename=c.document_filename,
+                content=c.content,
+                chunk_index=c.chunk_index,
+                score=c.score,
+            )
+            for c in chunks
+        ],
+        strategy=strategy,
+        num_chunks_retrieved=len(chunks),
+        latency_ms=round(total_ms, 2),
+        embedding_latency_ms=round(emb_lat, 2),
+        retrieval_latency_ms=round(ret_lat, 2),
+        trace_id=get_active_trace_id(),
     )
 
 
