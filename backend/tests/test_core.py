@@ -1,13 +1,6 @@
 """Backend tests — unit tests that don't require external services or ML models."""
 
-import sys
 import pytest
-from unittest.mock import MagicMock
-
-# Mock heavy ML dependencies before importing app modules
-sys.modules['sentence_transformers'] = MagicMock()
-sys.modules['torch'] = MagicMock()
-sys.modules['openai'] = MagicMock()
 
 
 class TestChunking:
@@ -101,6 +94,16 @@ class TestEvaluationMetrics:
         assert percentile(values, 50) == pytest.approx(55.0)
         assert percentile(values, 95) == pytest.approx(95.5)
         assert percentile([], 50) == 0.0
+
+    @pytest.mark.asyncio
+    async def test_run_evaluation_rejects_unlabeled_cases(self):
+        from unittest.mock import AsyncMock, patch
+        from app.evaluation.engine import run_evaluation
+
+        fake_cases = [{"case_id": "c1", "question": "Q?", "expected_source": "doc.txt", "relevant_chunk_ids": []}]
+        with patch("app.evaluation.engine.load_eval_dataset", return_value=fake_cases):
+            with pytest.raises(ValueError, match="ground-truth labels"):
+                await run_evaluation("vector-similarity", "benchmark", 5, AsyncMock())
 
 
 class TestRetrieverFactory:

@@ -7,8 +7,35 @@ on:
     branches: [main]
 
 jobs:
+  evals-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Validate ground-truth eval dataset
+        run: python -m evals.validate --split all
+
   backend:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: raguser
+          POSTGRES_PASSWORD: ragpass
+          POSTGRES_DB: ragdb_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U raguser -d ragdb_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     defaults:
       run:
         working-directory: backend
@@ -22,15 +49,27 @@ jobs:
           python-version: "3.11"
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: |
+          pip install -r requirements.txt
+          pip install pytest-cov
 
-      - name: Run tests
-        run: pytest tests/ -v --tb=short
+      - name: Run database migrations
+        run: alembic upgrade head
+        env:
+          DATABASE_URL: postgresql+asyncpg://raguser:ragpass@localhost:5432/ragdb_test
+          DATABASE_URL_SYNC: postgresql://raguser:ragpass@localhost:5432/ragdb_test
+          API_KEY: ci-test-api-key-not-secret
+
+      - name: Run unit and pgvector integration tests with coverage
+        run: pytest tests/ -v --tb=short --cov=app --cov-report=term-missing
         env:
           DATABASE_URL: sqlite+aiosqlite:///test.db
           DATABASE_URL_SYNC: sqlite:///test.db
+          TEST_DATABASE_URL: postgresql+asyncpg://raguser:ragpass@localhost:5432/ragdb_test
           GROQ_API_KEY: test-key
-          OTEL_EXPORTER_OTLP_ENDPOINT: http://localhost:4317
+          API_KEY: ci-test-api-key-not-secret
+          OTEL_ENABLED: "false"
+          PRELOAD_MODELS: "false"
 
   frontend:
     runs-on: ubuntu-latest
@@ -49,13 +88,22 @@ jobs:
       - name: Install dependencies
         run: npm ci || npm install
 
+      - name: Lint
+        run: npm run lint
+
       - name: Type check
         run: npx tsc --noEmit
 
-      - name: Build
-        run: npm run build
+      - name: Component tests
+        run: npm test
+
+      - name: Build and verify no secret leaked into client bundle
+        run: |
+          npm run build
+          ! grep -rn "ci-backend-proxy-secret" .next/static/
         env:
           NEXT_PUBLIC_API_URL: http://localhost:8000
+          BACKEND_API_KEY: ci-backend-proxy-secret
 
   security:
     runs-on: ubuntu-latest
@@ -74,12 +122,11 @@ jobs:
 
       - name: Run Secret Scan
         run: |
-          # Verify no committed active secrets in tracked code
-          ! grep -rE "(gsk_[A-Za-z0-9]{40,}|sk-[A-Za-z0-9]{32,})" . --exclude-dir={.git,node_modules,.next}
+          ! grep -rE "(gsk_[A-Za-z0-9]{40,}|sk-[A-Za-z0-9]{32,})" . --exclude-dir={.git,node_modules,.next,.venv}
 
   docker:
     runs-on: ubuntu-latest
-    needs: [backend, frontend, security]
+    needs: [evals-validate, backend, frontend, security]
     steps:
       - uses: actions/checkout@v4
 

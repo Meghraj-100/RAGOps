@@ -138,3 +138,147 @@ def test_api_key_enforcement(client):
             app.main.app.dependency_overrides.pop(get_db, None)
     finally:
         settings.api_key = original_key
+
+
+def test_query_validation_errors(client):
+    """Invalid strategy enum or empty/oversized query returns 422."""
+    from app.core.config import get_settings
+
+    headers = {"X-API-Key": get_settings().api_key}
+
+    bad_strategy = client.post(
+        "/api/v1/query",
+        headers=headers,
+        json={"question": "What is HNSW?", "strategy": "invalid-strategy", "top_k": 5},
+    )
+    assert bad_strategy.status_code == 422
+    assert bad_strategy.json()["error"]["code"] == "validation_error"
+
+    empty_question = client.post(
+        "/api/v1/query",
+        headers=headers,
+        json={"question": "   ", "strategy": "vector-similarity", "top_k": 5},
+    )
+    assert empty_question.status_code == 422
+
+    bad_topk = client.post(
+        "/api/v1/query",
+        headers=headers,
+        json={"question": "What is HNSW?", "strategy": "vector-similarity", "top_k": 999},
+    )
+    assert bad_topk.status_code == 422
+
+
+def test_error_mapping_and_no_leak(client):
+    """Domain and unexpected exceptions map to 504/429/502/500 with request_id and no raw details."""
+    from app.core.config import get_settings
+    from app.core.exceptions import (
+        UpstreamRateLimitError,
+        UpstreamServiceError,
+        UpstreamTimeoutError,
+    )
+    from app.db.database import get_db
+    import app.main
+
+    async def mock_get_db():
+        mock_session = AsyncMock()
+        yield mock_session
+
+    app.main.app.dependency_overrides[get_db] = mock_get_db
+    headers = {"X-API-Key": get_settings().api_key}
+    try:
+        cases = [
+            (UpstreamTimeoutError(), 504, "upstream_timeout"),
+            (UpstreamRateLimitError(), 429, "upstream_rate_limit"),
+            (UpstreamServiceError(), 502, "upstream_error"),
+        ]
+        for exc, expected_status, expected_code in cases:
+            with patch("app.api.routes.run_rag_pipeline", new=AsyncMock(side_effect=exc)):
+                res = client.post(
+                    "/api/v1/query",
+                    headers=headers,
+                    json={"question": "What is HNSW?", "strategy": "vector-similarity", "top_k": 5},
+                )
+            assert res.status_code == expected_status
+            body = res.json()
+            assert body["error"]["code"] == expected_code
+            assert body["error"]["request_id"]
+            assert "secret internal" not in body["error"]["message"]
+
+        with TestClient(app.main.app, raise_server_exceptions=False) as err_client:
+            with patch(
+                "app.api.routes.run_rag_pipeline",
+                new=AsyncMock(side_effect=RuntimeError("secret internal database password")),
+            ):
+                res_500 = err_client.post(
+                    "/api/v1/query",
+                    headers=headers,
+                    json={"question": "What is HNSW?", "strategy": "vector-similarity", "top_k": 5},
+                )
+            assert res_500.status_code == 500
+            err_body = res_500.json()
+            assert err_body["error"]["code"] == "internal_error"
+            assert "secret internal" not in err_body["error"]["message"]
+    finally:
+        app.main.app.dependency_overrides.pop(get_db, None)
+
+
+def test_retrieve_and_stream_endpoints(client):
+    """POST /api/v1/retrieve and POST /api/v1/query/stream work across all 4 strategies."""
+    from app.core.config import get_settings
+    from app.db.database import get_db
+    from app.rag.retriever import RetrievedChunk
+    import app.main
+
+    async def mock_get_db():
+        mock_session = AsyncMock()
+        yield mock_session
+
+    fake_chunks = [
+        RetrievedChunk(
+            chunk_id="11111111-1111-1111-1111-111111111111",
+            document_id="22222222-2222-2222-2222-222222222222",
+            content="HNSW builds a multilayer navigable small-world graph.",
+            chunk_index=0,
+            score=0.91,
+            document_filename="pgvector.txt",
+        )
+    ]
+
+    class FakeRetriever:
+        async def retrieve(self, query, db, top_k=5):
+            return fake_chunks, 2.5, 4.0
+
+    app.main.app.dependency_overrides[get_db] = mock_get_db
+    headers = {"X-API-Key": get_settings().api_key}
+    try:
+        for strategy in ["vector-similarity", "hybrid-search", "reranking", "multi-query"]:
+            with patch("app.api.routes.get_retriever", return_value=FakeRetriever()):
+                res = client.post(
+                    "/api/v1/retrieve",
+                    headers=headers,
+                    json={"question": "What is HNSW?", "strategy": strategy, "top_k": 5},
+                )
+            assert res.status_code == 200
+            data = res.json()
+            assert data["strategy"] == strategy
+            assert len(data["sources"]) == 1
+            assert data["sources"][0]["document_filename"] == "pgvector.txt"
+
+        async def fake_stream(question, strategy, top_k, db):
+            yield 'event: metadata\ndata: {"query_log_id": "q1", "strategy": "vector-similarity", "num_chunks_retrieved": 1, "sources": [], "embedding_latency_ms": 1.0, "retrieval_latency_ms": 2.0, "trace_id": "t1"}\n\n'
+            yield 'event: token\ndata: {"text": "HNSW "}\n\n'
+            yield 'event: done\ndata: {"latency_ms": 10.0, "embedding_latency_ms": 1.0, "retrieval_latency_ms": 2.0, "generation_latency_ms": 7.0, "ttft_ms": 5.0, "trace_id": "t1"}\n\n'
+
+        with patch("app.api.routes.run_rag_pipeline_stream", side_effect=fake_stream):
+            res = client.post(
+                "/api/v1/query/stream",
+                headers=headers,
+                json={"question": "What is HNSW?", "strategy": "vector-similarity", "top_k": 5},
+            )
+            assert res.status_code == 200
+            assert "event: metadata" in res.text
+            assert "event: token" in res.text
+            assert "event: done" in res.text
+    finally:
+        app.main.app.dependency_overrides.pop(get_db, None)
