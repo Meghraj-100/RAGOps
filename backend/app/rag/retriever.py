@@ -180,27 +180,40 @@ async def _vector_search_by_embedding(
 async def _fts_search(query: str, db: AsyncSession, limit: int) -> list[RetrievedChunk]:
     """Full-text keyword search using websearch_to_tsquery for explicit operators and OR semantics for plain natural-language queries."""
     has_operator = any(tok in query for tok in ('"', " OR ", " -"))
-    tsquery_expr = (
-        "websearch_to_tsquery('english', :query)"
-        if has_operator
-        else "NULLIF(replace(plainto_tsquery('english', :query)::text, ' & ', ' | '), '')::tsquery"
-    )
-    sql = text(
-        f"""
-        WITH q AS (SELECT {tsquery_expr} AS tsq)
-        SELECT c.id, c.document_id, c.content, c.chunk_index,
-               d.filename AS document_filename,
-               ts_rank_cd(to_tsvector('english', c.content), q.tsq) AS score
-        FROM chunks c
-        JOIN documents d ON d.id = c.document_id
-        CROSS JOIN q
-        WHERE d.status = 'completed'
-          AND q.tsq IS NOT NULL
-          AND to_tsvector('english', c.content) @@ q.tsq
-        ORDER BY score DESC
-        LIMIT :limit
-        """
-    )
+    if has_operator:
+        sql = text(
+            """
+            WITH q AS (SELECT websearch_to_tsquery('english', :query) AS tsq)
+            SELECT c.id, c.document_id, c.content, c.chunk_index,
+                   d.filename AS document_filename,
+                   ts_rank_cd(to_tsvector('english', c.content), q.tsq) AS score
+            FROM chunks c
+            JOIN documents d ON d.id = c.document_id
+            CROSS JOIN q
+            WHERE d.status = 'completed'
+              AND q.tsq IS NOT NULL
+              AND to_tsvector('english', c.content) @@ q.tsq
+            ORDER BY score DESC
+            LIMIT :limit
+            """
+        )
+    else:
+        sql = text(
+            """
+            WITH q AS (SELECT NULLIF(replace(plainto_tsquery('english', :query)::text, ' & ', ' | '), '')::tsquery AS tsq)
+            SELECT c.id, c.document_id, c.content, c.chunk_index,
+                   d.filename AS document_filename,
+                   ts_rank_cd(to_tsvector('english', c.content), q.tsq) AS score
+            FROM chunks c
+            JOIN documents d ON d.id = c.document_id
+            CROSS JOIN q
+            WHERE d.status = 'completed'
+              AND q.tsq IS NOT NULL
+              AND to_tsvector('english', c.content) @@ q.tsq
+            ORDER BY score DESC
+            LIMIT :limit
+            """
+        )
     result = await db.execute(sql, {"query": query, "limit": limit})
     return _rows_to_chunks(result.fetchall())
 
