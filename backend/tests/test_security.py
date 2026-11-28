@@ -144,10 +144,21 @@ class TestApiKeyVerificationLogic:
                 verify_api_key(x_api_key="wrong-token", bearer=None)
             assert exc.value.status_code == 401
 
-    def test_verify_api_key_when_not_configured(self):
+    def test_verify_api_key_fails_closed_when_not_configured(self):
         with patch("app.core.security.get_settings") as mock_get_settings:
             mock_settings = MagicMock()
             mock_settings.api_key = ""
             mock_get_settings.return_value = mock_settings
 
-            assert verify_api_key(x_api_key=None, bearer=None) is True
+            with pytest.raises(HTTPException) as exc:
+                verify_api_key(x_api_key=None, bearer=None)
+            assert exc.value.status_code == 401
+
+    def test_validate_required_config_fails_fast(self):
+        settings = Settings(api_key="", database_url="postgresql+asyncpg://u:p@localhost/db")
+        with pytest.raises(ValueError, match="API_KEY"):
+            settings.validate_required_config()
+
+    def test_cors_rejects_wildcard(self):
+        with pytest.raises(ValueError, match="Wildcard"):
+            Settings(cors_origins="*")

@@ -1,8 +1,25 @@
-"""Prometheus metrics for the RAG platform."""
+"""Prometheus metrics for the RAG platform with config-driven buckets and low cardinality."""
 
-from prometheus_client import Counter, Histogram, Gauge
+from prometheus_client import Counter, Gauge, Histogram
+
+from app.core.config import get_settings
+
+# Use prometheus_client directly with config-driven histogram buckets so /metrics exposes low-cardinality RAG and HTTP metrics without OTel metric-bridge duplication.
+_settings = get_settings()
 
 # ── Counters ────────────────────────────────────────────────────
+HTTP_REQUESTS_TOTAL = Counter(
+    "rag_http_requests_total",
+    "Total HTTP requests by route, method, status class, and strategy",
+    ["route", "method", "status_class", "strategy"],
+)
+
+HTTP_REQUEST_ERRORS_TOTAL = Counter(
+    "rag_http_request_errors_total",
+    "Total failed HTTP requests by route, method, status class, and strategy",
+    ["route", "method", "status_class", "strategy"],
+)
+
 RAG_QUERIES_TOTAL = Counter(
     "rag_queries_total",
     "Total number of RAG queries",
@@ -12,7 +29,7 @@ RAG_QUERIES_TOTAL = Counter(
 RAG_QUERY_ERRORS_TOTAL = Counter(
     "rag_query_errors_total",
     "Total number of failed RAG queries",
-    ["strategy", "error_type"],
+    ["strategy", "status_class"],
 )
 
 DOCUMENTS_INGESTED = Counter(
@@ -26,37 +43,49 @@ EVALUATION_RUNS_TOTAL = Counter(
     ["strategy"],
 )
 
+LLM_TOKENS_TOTAL = Counter(
+    "rag_llm_tokens_total",
+    "Total LLM tokens consumed by token type",
+    ["token_type"],
+)
+
+QUERY_CACHE_EVENTS_TOTAL = Counter(
+    "rag_query_cache_events_total",
+    "Query cache hit/miss events",
+    ["outcome"],
+)
+
 # ── Histograms ──────────────────────────────────────────────────
 RAG_QUERY_LATENCY = Histogram(
     "rag_query_latency_seconds",
     "End-to-end RAG query latency",
     ["strategy"],
-    buckets=[0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0],
+    buckets=_settings.query_latency_buckets,
 )
 
 RAG_RETRIEVAL_LATENCY = Histogram(
     "rag_retrieval_latency_seconds",
     "Retrieval stage latency",
     ["strategy"],
-    buckets=[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0],
+    buckets=_settings.retrieval_latency_buckets,
 )
 
 RAG_EMBEDDING_LATENCY = Histogram(
     "rag_embedding_latency_seconds",
     "Embedding generation latency",
-    buckets=[0.01, 0.05, 0.1, 0.25, 0.5, 1.0],
+    buckets=_settings.embedding_latency_buckets,
 )
 
 RAG_GENERATION_LATENCY = Histogram(
     "rag_generation_latency_seconds",
     "LLM generation latency",
-    buckets=[0.1, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0],
+    buckets=_settings.generation_latency_buckets,
 )
 
 RAG_RERANKING_LATENCY = Histogram(
     "rag_reranking_latency_seconds",
     "Reranking stage latency",
-    buckets=[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5],
+    buckets=_settings.reranking_latency_buckets,
 )
 
 EVALUATION_DURATION = Histogram(
@@ -68,9 +97,9 @@ EVALUATION_DURATION = Histogram(
 
 RAG_RETRIEVED_DOCUMENTS = Histogram(
     "rag_retrieved_documents_count",
-    "Number of documents retrieved per query",
+    "Number of chunks retrieved per query",
     ["strategy"],
-    buckets=[1, 3, 5, 10, 20, 50],
+    buckets=_settings.retrieved_docs_buckets,
 )
 
 # ── Gauges ──────────────────────────────────────────────────────

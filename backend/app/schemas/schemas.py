@@ -1,17 +1,40 @@
 """Pydantic schemas for API request/response validation."""
 
 from datetime import datetime
+from enum import Enum
 from typing import Optional
 from uuid import UUID
-from pydantic import BaseModel, Field
+
+from pydantic import BaseModel, Field, field_validator
 
 
-# ── Health ──────────────────────────────────────────────────────
+class RetrievalStrategy(str, Enum):
+    VECTOR_SIMILARITY = "vector-similarity"
+    HYBRID_SEARCH = "hybrid-search"
+    RERANKING = "reranking"
+    MULTI_QUERY = "multi-query"
+
+
+# ── Health & Readiness ──────────────────────────────────────────
 class HealthResponse(BaseModel):
     status: str
     database: str
     llm: str
+    llm_model: str
     embedding_model: str
+    reranker_model: str
+    reranker_enabled: bool
+
+
+class LivenessResponse(BaseModel):
+    status: str
+
+
+class ReadinessResponse(BaseModel):
+    status: str
+    database: str
+    embedding_model_loaded: bool
+    reranker_model_loaded: bool
 
 
 # ── Documents ───────────────────────────────────────────────────
@@ -48,8 +71,16 @@ class ChunkOut(BaseModel):
 # ── Query ───────────────────────────────────────────────────────
 class QueryRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=2000)
-    strategy: str = Field(default="vector-similarity")
+    strategy: RetrievalStrategy = Field(default=RetrievalStrategy.VECTOR_SIMILARITY)
     top_k: int = Field(default=5, ge=1, le=20)
+
+    @field_validator("question")
+    @classmethod
+    def strip_and_require_non_empty(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("question must not be empty or whitespace only")
+        return cleaned
 
 
 class SourceOut(BaseModel):
@@ -72,6 +103,8 @@ class QueryResponse(BaseModel):
     embedding_latency_ms: float
     retrieval_latency_ms: float
     generation_latency_ms: float
+    rerank_latency_ms: Optional[float] = None
+    cache_hit: bool = False
     trace_id: Optional[str] = None
 
 
@@ -99,15 +132,8 @@ class QueryLogDetailOut(QueryLogOut):
 
 
 # ── Evaluation ──────────────────────────────────────────────────
-class EvalCaseInput(BaseModel):
-    case_id: str
-    question: str
-    expected_source: Optional[str] = None
-    relevant_chunk_ids: list[str] = []
-
-
 class EvalRunRequest(BaseModel):
-    strategy: str = Field(default="vector-similarity", pattern=r"^[a-zA-Z0-9_\-]+$")
+    strategy: RetrievalStrategy = Field(default=RetrievalStrategy.VECTOR_SIMILARITY)
     dataset_name: str = Field(default="default", max_length=100, pattern=r"^[a-zA-Z0-9_\-]+$")
     top_k: int = Field(default=5, ge=1, le=50)
 
@@ -162,6 +188,8 @@ class DashboardStats(BaseModel):
 class ErrorDetail(BaseModel):
     code: str
     message: str
+    request_id: Optional[str] = None
+    trace_id: Optional[str] = None
 
 
 class ErrorResponse(BaseModel):
