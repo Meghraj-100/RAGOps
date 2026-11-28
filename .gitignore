@@ -34,6 +34,9 @@ frontend/out/
 *.pyo
 .mypy_cache/
 .ruff_cache/
+.venv/
+backend/.venv/
+AUDIT.md
 
 # Uploads
 backend/uploads/*

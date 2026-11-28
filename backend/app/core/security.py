@@ -1,12 +1,10 @@
-"""Security utilities — API key verification, safe comparisons, and authorization."""
+"""Security utilities — fail-closed API key verification with constant-time comparison."""
 
 import secrets
 from fastapi import HTTPException, Security, status
-from fastapi.security import APIKeyHeader, HTTPBearer, HTTPAuthorizationCredentials
-import structlog
-from app.core.config import get_settings
+from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 
-logger = structlog.get_logger()
+from app.core.config import get_settings
 
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 bearer_auth = HTTPBearer(auto_error=False)
@@ -18,17 +16,17 @@ def verify_api_key(
 ) -> bool:
     """
     Verify API key from X-API-Key header or Authorization: Bearer <key>.
-    Uses constant-time comparison to prevent timing attacks.
-    If settings.api_key is empty (e.g. dev mode without configured key),
-    requests are permitted in non-production environments with a logged warning.
-    In production, missing configuration fails closed.
+    Always fails closed when API_KEY is empty or mismatched, using constant-time comparison.
     """
     settings = get_settings()
     configured_key = settings.api_key.strip()
 
     if not configured_key:
-        # If no API key is configured in settings/env, allow requests
-        return True
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="API authentication is not configured",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
     provided_key = None
     if x_api_key:
