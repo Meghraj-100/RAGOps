@@ -64,12 +64,12 @@ Evaluated on 15 test-split queries (35 dev | 15 test; 15 keyword, 25 paraphrased
 
 | Strategy | R@1 | R@3 | R@5 | R@10 | MRR | nDCG@10 |
 |---|---|---|---|---|---|---|
-| random (baseline) | 0.00 | 0.00 | 0.00 | 0.00 | 0.0000 | 0.0000 |
-| bm25-only (baseline) | 0.20 | 0.40 | 0.40 | 0.40 | 0.3278 | 0.3376 |
-| vector-similarity | 0.47 | 0.60 | 0.67 | 0.67 | 0.4556 | 0.5094 |
-| hybrid-search | 0.47 | 0.67 | **0.70** | 0.70 | **0.5422** | **0.5739** |
-| reranking (N=20) | 0.60 | 0.67 | 0.67 | 0.67 | 0.6611 | 0.6629 |
-| multi-query | 0.33 | 0.60 | 0.67 | 0.67 | 0.4328 | 0.4916 |
+| random (baseline) | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 |
+| bm25-only (baseline) | 0.2000 | 0.3333 | 0.4000 | 0.4333 | 0.3278 | 0.3234 |
+| vector-similarity | 0.1667 | 0.6667 | 0.6667 | 0.7333 | 0.4556 | 0.5007 |
+| hybrid-search | 0.3667 | 0.6333 | **0.7000** | **0.7667** | **0.5422** | **0.5883** |
+| reranking (N=20) | **0.5333** | 0.6000 | 0.6667 | 0.7333 | **0.6611** | **0.6429** |
+| multi-query | 0.2000 | 0.6000 | 0.6667 | 0.7333 | 0.4328 | 0.4946 |
 
 Reranking has the best MRR (precision at top-1) but costs ~1.3 s/request CPU vs 37 ms for vector. Hybrid offers the best Recall@5 at a moderate latency cost. All numbers are PROVISIONAL until `evals/REVIEW_SHEET.md` is reviewed.
 
