@@ -17,9 +17,10 @@ RUN groupadd -g 10001 appgroup && \
     mkdir -p /app/uploads /app/.cache && \
     chown -R appuser:appgroup /app
 
-# Install Python deps
+# Install Python deps (CPU-only PyTorch avoids 2.5GB+ CUDA wheels inside container)
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu && \
+    pip install --no-cache-dir -r requirements.txt
 
 # Pre-download models as appuser
 USER appuser

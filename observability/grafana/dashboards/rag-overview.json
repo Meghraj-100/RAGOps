@@ -6,39 +6,65 @@
   "links": [],
   "panels": [
     {
-      "title": "RAG Queries / sec",
+      "title": "HTTP Request Rate by Route & Strategy",
       "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "h": 8, "w": 8, "x": 0, "y": 0 },
       "targets": [
         {
-          "expr": "rate(rag_queries_total[5m])",
-          "legendFormat": "{{strategy}}",
+          "expr": "sum by (route, strategy) (rate(rag_http_requests_total[5m]))",
+          "legendFormat": "{{route}} ({{strategy}})",
           "refId": "A"
         }
       ],
-      "fieldConfig": {
-        "defaults": { "unit": "reqps" }
-      }
+      "fieldConfig": { "defaults": { "unit": "reqps" } }
     },
     {
-      "title": "Error Rate",
+      "title": "HTTP Error Rate by Route & Strategy",
       "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "h": 8, "w": 8, "x": 8, "y": 0 },
       "targets": [
         {
-          "expr": "rate(rag_query_errors_total[5m])",
-          "legendFormat": "{{strategy}} - {{error_type}}",
+          "expr": "sum by (route, strategy, status_class) (rate(rag_http_request_errors_total[5m]))",
+          "legendFormat": "{{route}} {{status_class}} ({{strategy}})",
           "refId": "A"
         }
       ],
-      "fieldConfig": {
-        "defaults": { "unit": "reqps" }
-      }
+      "fieldConfig": { "defaults": { "unit": "reqps" } }
+    },
+    {
+      "title": "In-Flight Active Queries",
+      "type": "stat",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 4, "x": 16, "y": 0 },
+      "targets": [
+        {
+          "expr": "rag_active_queries",
+          "legendFormat": "Active",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "Cache Hit Ratio",
+      "type": "stat",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 4, "x": 20, "y": 0 },
+      "targets": [
+        {
+          "expr": "sum(rate(rag_query_cache_events_total{outcome=\"hit\"}[5m])) / clamp_min(sum(rate(rag_query_cache_events_total[5m])), 1e-6)",
+          "legendFormat": "Hit Ratio",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "percentunit", "min": 0, "max": 1 } }
     },
     {
       "title": "Documents Ingested",
       "type": "stat",
-      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 4, "x": 16, "y": 4 },
       "targets": [
         {
           "expr": "documents_ingested_total",
@@ -48,123 +74,156 @@
       ]
     },
     {
-      "title": "P50 Query Latency",
-      "type": "timeseries",
-      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 8 },
+      "title": "LLM Token Rate",
+      "type": "stat",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 4, "x": 20, "y": 4 },
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, rate(rag_query_latency_seconds_bucket[5m]))",
-          "legendFormat": "P50 - {{strategy}}",
+          "expr": "sum by (token_type) (rate(rag_llm_tokens_total[5m]))",
+          "legendFormat": "{{token_type}}",
           "refId": "A"
         }
       ],
-      "fieldConfig": {
-        "defaults": { "unit": "s" }
-      }
+      "fieldConfig": { "defaults": { "unit": "short" } }
     },
     {
-      "title": "P95 Query Latency",
+      "title": "End-to-End Query Latency (P50 / P95 / P99)",
       "type": "timeseries",
-      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, rate(rag_query_latency_seconds_bucket[5m]))",
+          "expr": "histogram_quantile(0.50, sum by (le, strategy) (rate(rag_query_latency_seconds_bucket[5m])))",
+          "legendFormat": "P50 - {{strategy}}",
+          "refId": "A"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, strategy) (rate(rag_query_latency_seconds_bucket[5m])))",
+          "legendFormat": "P95 - {{strategy}}",
+          "refId": "B"
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum by (le, strategy) (rate(rag_query_latency_seconds_bucket[5m])))",
+          "legendFormat": "P99 - {{strategy}}",
+          "refId": "C"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } }
+    },
+    {
+      "title": "Per-Stage Latency Comparison (P50 & P95)",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(rag_embedding_latency_seconds_bucket[5m])))",
+          "legendFormat": "Embed P50",
+          "refId": "A"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rag_embedding_latency_seconds_bucket[5m])))",
+          "legendFormat": "Embed P95",
+          "refId": "B"
+        },
+        {
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(rag_retrieval_latency_seconds_bucket[5m])))",
+          "legendFormat": "Retrieve P50",
+          "refId": "C"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rag_retrieval_latency_seconds_bucket[5m])))",
+          "legendFormat": "Retrieve P95",
+          "refId": "D"
+        },
+        {
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(rag_reranking_latency_seconds_bucket[5m])))",
+          "legendFormat": "Rerank P50",
+          "refId": "E"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rag_reranking_latency_seconds_bucket[5m])))",
+          "legendFormat": "Rerank P95",
+          "refId": "F"
+        },
+        {
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(rag_generation_latency_seconds_bucket[5m])))",
+          "legendFormat": "Generate P50",
+          "refId": "G"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(rag_generation_latency_seconds_bucket[5m])))",
+          "legendFormat": "Generate P95",
+          "refId": "H"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } }
+    },
+    {
+      "title": "Retrieval Latency by Strategy (P95)",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 16 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, strategy) (rate(rag_retrieval_latency_seconds_bucket[5m])))",
           "legendFormat": "P95 - {{strategy}}",
           "refId": "A"
         }
       ],
-      "fieldConfig": {
-        "defaults": { "unit": "s" }
-      }
+      "fieldConfig": { "defaults": { "unit": "s" } }
     },
     {
-      "title": "P99 Query Latency",
+      "title": "Retrieved Chunks per Query (P95)",
       "type": "timeseries",
-      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 8 },
-      "targets": [
-        {
-          "expr": "histogram_quantile(0.99, rate(rag_query_latency_seconds_bucket[5m]))",
-          "legendFormat": "P99 - {{strategy}}",
-          "refId": "A"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": { "unit": "s" }
-      }
-    },
-    {
-      "title": "Retrieval Latency",
-      "type": "timeseries",
-      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 16 },
-      "targets": [
-        {
-          "expr": "histogram_quantile(0.95, rate(rag_retrieval_latency_seconds_bucket[5m]))",
-          "legendFormat": "P95 Retrieval - {{strategy}}",
-          "refId": "A"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": { "unit": "s" }
-      }
-    },
-    {
-      "title": "Embedding Latency",
-      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "h": 8, "w": 8, "x": 8, "y": 16 },
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, rate(rag_embedding_latency_seconds_bucket[5m]))",
-          "legendFormat": "P95 Embedding",
+          "expr": "histogram_quantile(0.95, sum by (le, strategy) (rate(rag_retrieved_documents_count_bucket[5m])))",
+          "legendFormat": "P95 Chunks - {{strategy}}",
           "refId": "A"
         }
-      ],
-      "fieldConfig": {
-        "defaults": { "unit": "s" }
-      }
+      ]
     },
     {
-      "title": "Generation Latency",
+      "title": "LLM Token Usage Rate by Type",
       "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "h": 8, "w": 8, "x": 16, "y": 16 },
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, rate(rag_generation_latency_seconds_bucket[5m]))",
-          "legendFormat": "P95 Generation",
+          "expr": "sum by (token_type) (rate(rag_llm_tokens_total[5m]))",
+          "legendFormat": "{{token_type}} tok/s",
           "refId": "A"
         }
-      ],
-      "fieldConfig": {
-        "defaults": { "unit": "s" }
-      }
+      ]
     },
     {
-      "title": "Reranking Latency",
-      "type": "timeseries",
-      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 24 },
+      "title": "Recent Traces (Tempo Search)",
+      "type": "traces",
+      "datasource": { "type": "tempo", "uid": "tempo" },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 24 },
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, rate(rag_reranking_latency_seconds_bucket[5m]))",
-          "legendFormat": "P95 Reranking",
-          "refId": "A"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": { "unit": "s" }
-      }
-    },
-    {
-      "title": "Retrieved Documents",
-      "type": "timeseries",
-      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 24 },
-      "targets": [
-        {
-          "expr": "histogram_quantile(0.95, rate(rag_retrieved_documents_count_bucket[5m]))",
-          "legendFormat": "P95 Retrieved - {{strategy}}",
+          "queryType": "traceqlSearch",
+          "filters": [
+            {
+              "id": "service-name",
+              "tag": "service.name",
+              "operator": "=",
+              "value": ["rag-platform"],
+              "scope": "resource"
+            }
+          ],
+          "limit": 20,
           "refId": "A"
         }
       ]
     }
   ],
+  "refresh": "10s",
   "schemaVersion": 39,
   "tags": ["rag", "observability"],
   "templating": { "list": [] },
