@@ -18,7 +18,7 @@ from app.core.config import get_settings
 from app.core.exceptions import AppError
 from app.core.logging import configure_logging, request_id_var
 from app.core.rate_limit import limiter
-from app.db.database import Base, check_db_ready, close_engine, get_engine
+from app.db.database import check_db_ready, close_engine, get_engine
 from app.observability.metrics import HTTP_REQUESTS_TOTAL, HTTP_REQUEST_ERRORS_TOTAL
 from app.observability.tracing import get_active_trace_id, setup_tracing, shutdown_tracing
 from app.rag.embeddings import is_embedding_model_loaded, preload_embedding_model
@@ -69,10 +69,8 @@ async def lifespan(app_instance: FastAPI):
     eng = get_engine()
     setup_tracing(app=app_instance, engine=eng)
 
-    async with eng.begin() as conn:
-        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
-        await conn.run_sync(Base.metadata.create_all)
-    logger.info("database_initialized")
+    await check_db_ready()
+    logger.info("database_connected")
 
     if settings.preload_models:
         await asyncio.to_thread(preload_embedding_model)

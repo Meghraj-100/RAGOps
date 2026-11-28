@@ -24,6 +24,7 @@ def client():
 
     with patch("app.db.database.get_engine", return_value=mock_engine), \
          patch("app.main.get_engine", return_value=mock_engine), \
+         patch("app.main.check_db_ready", new=AsyncMock(return_value=True)), \
          patch("app.main.setup_tracing"), \
          patch("app.main.shutdown_tracing"):
         with TestClient(app.main.app) as c:

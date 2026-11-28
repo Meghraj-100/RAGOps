@@ -3,21 +3,23 @@
 import uuid
 from datetime import datetime, timezone
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
+    Boolean,
     Column,
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
+    JSON,
     String,
     Text,
-    JSON,
-    Boolean,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
-from pgvector.sqlalchemy import Vector
 
+from app.core.config import get_settings
 from app.db.database import Base
 
 
@@ -25,13 +27,11 @@ def utcnow():
     return datetime.now(timezone.utc)
 
 
-def _get_embedding_dim():
-    from app.core.config import get_settings
-    return get_settings().embedding_dimensions
+_EMBEDDING_DIM = get_settings().embedding_dimensions
 
 
 class Document(Base):
-    """Uploaded document metadata."""
+    """Uploaded document metadata with content hash for idempotent ingestion."""
 
     __tablename__ = "documents"
 
@@ -39,7 +39,8 @@ class Document(Base):
     filename = Column(String(512), nullable=False)
     file_type = Column(String(50), nullable=False)
     file_size = Column(Integer, default=0)
-    status = Column(String(50), default="pending")  # pending | processing | completed | failed
+    content_hash = Column(String(64), nullable=True, index=True)
+    status = Column(String(50), default="pending", index=True)
     chunk_count = Column(Integer, default=0)
     error_message = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), default=utcnow)
@@ -54,10 +55,15 @@ class Chunk(Base):
     __tablename__ = "chunks"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    document_id = Column(UUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False)
+    document_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("documents.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
     content = Column(Text, nullable=False)
     chunk_index = Column(Integer, nullable=False)
-    embedding = Column(Vector(384))  # all-MiniLM-L6-v2 = 384 dimensions
+    embedding = Column(Vector(_EMBEDDING_DIM))
     metadata_ = Column("metadata", JSON, default=dict)
     created_at = Column(DateTime(timezone=True), default=utcnow)
 
@@ -68,6 +74,7 @@ class QueryLog(Base):
     """Log of every RAG query for observability."""
 
     __tablename__ = "query_logs"
+    __table_args__ = (Index("idx_query_logs_created_at", "created_at"),)
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     question = Column(Text, nullable=False)
@@ -89,6 +96,7 @@ class EvaluationRun(Base):
     """Persisted results of an evaluation run."""
 
     __tablename__ = "evaluation_runs"
+    __table_args__ = (Index("idx_evaluation_runs_strategy_created", "strategy", "created_at"),)
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     strategy = Column(String(100), nullable=False)
@@ -105,6 +113,6 @@ class EvaluationRun(Base):
     avg_latency_ms = Column(Float, default=0)
     p50_latency_ms = Column(Float, default=0)
     p95_latency_ms = Column(Float, default=0)
-    case_results = Column(JSON, default=list)  # per-case breakdown
+    case_results = Column(JSON, default=list)
     regression_detected = Column(Boolean, default=False)
     created_at = Column(DateTime(timezone=True), default=utcnow)
